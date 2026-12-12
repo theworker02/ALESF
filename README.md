@@ -1,4 +1,4 @@
-# CivicSentinel
+# ALESF: CivicSentinel
 
 **CivicSentinel** is a portable C++20 framework for believable, autonomous public-safety simulation. It is engine-independent: it has no rendering, physics, navigation, networking, or game-engine dependency.
 
