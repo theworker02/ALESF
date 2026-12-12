@@ -6,6 +6,22 @@
 
 It models persistent officer memory, dispatch ranking, agencies and mutual aid, investigations with imperfect witnesses, traffic enforcement, personality-driven response plans, non-lethal custody flow, adaptive incident severity, emergency coordination, and finite unit availability.
 
+## System map
+
+```mermaid
+flowchart LR
+  W[Host world / player input] --> P[Perception & knowledge]
+  P --> S[Simulation core]
+  S --> D[Dispatch · investigations · radio · custody]
+  D --> R[Action runtime]
+  R --> A[Engine adapter]
+  A --> E[Unreal · Unity · Godot · custom engine]
+  E -->|completion / failure| R
+  R -->|outcomes| S
+```
+
+This split is deliberate: CivicSentinel owns the institutional simulation and execution lifecycle; the game engine owns transforms, physics, rendering, and media playback.
+
 ## Perception and roadside encounters
 
 `assessDetection()` turns host-provided visibility, noise, proximity, restricted-area, prior-suspicion, and immediate-threat signals into a transparent suspicion level and engine-neutral `AnimationCue`. Cues such as `ApproachVehicle`, `RequestDocuments`, `RadioSupervisor`, and `EmergencyResponse` are semantic hooks—not animation assets—so each host chooses its own original presentation.
@@ -21,6 +37,16 @@ cmake -S . -B build -DBUILD_TESTING=ON
 cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 ```
+
+## Install or consume as a CMake package
+
+```powershell
+cmake -S . -B build-release -DBUILD_TESTING=OFF
+cmake --build build-release --config Release
+cmake --install build-release --config Release --prefix .\install
+```
+
+Projects can then use `find_package(CivicSentinel CONFIG REQUIRED)` and link `CivicSentinel::civic_sentinel`. A distributable SDK archive is generated with `cpack -C Release` from the configured build directory.
 
 ## Design
 

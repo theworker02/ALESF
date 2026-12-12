@@ -1,6 +1,7 @@
 /build/
 /work/
 /outputs/
+/_package/
 *.user
 *.suo
 .vs/
