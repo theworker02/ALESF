@@ -1,5 +1,7 @@
 # ALESF: CivicSentinel
 
+<p align="center"><img src="assets/civicsentinel-logo.png" width="180" alt="CivicSentinel logo"></p>
+
 **CivicSentinel** is a portable C++20 framework for believable, autonomous public-safety simulation. It is engine-independent: it has no rendering, physics, navigation, networking, or game-engine dependency.
 
 It models persistent officer memory, dispatch ranking, agencies and mutual aid, investigations with imperfect witnesses, traffic enforcement, personality-driven response plans, non-lethal custody flow, adaptive incident severity, emergency coordination, and finite unit availability.
@@ -55,3 +57,27 @@ The core now supports knowledge-driven behavior rather than global player awaren
 ## Playable operations foundation
 
 `IdentityProfile` separates actual agency affiliation, presented affiliation, valid credentials, and undercover authorization. `EmergencyVehicle` has persistent ownership, assignment, equipment condition, emergency controls, and inventory. `setEmergencyLights()` and `setSiren()` validate actual authorization; a presented uniform or claimed identity alone does not grant access. `recognize()` and `evaluateCompliance()` use fictional balancing inputs for individual perception and voluntary compliance.
+
+## SDK modules
+
+| Header | Purpose |
+| --- | --- |
+| `simulation.hpp` | Dispatch, agencies, memory, investigations, custody, radio, apprehension, vehicles, and identities. |
+| `runtime.hpp` | Engine-neutral action sequencing, resource reservation, completion, failure, and cancellation. |
+| `assets.hpp` | Portable versioned asset manifests and semantic animation/audio/vehicle keys. |
+| `voice.hpp` | Consent-gated fictional voice-profile routing to a developer-provided synthesis backend. |
+| `integration.hpp` | Read-only Unreal, Unity, and Godot project detection plus explicit install plans. |
+
+## Engine adoption
+
+The library core is portable C++20. `ProjectIntegration::plan()` recognizes Unreal `.uproject` files, Unity `Assets` and `ProjectSettings` directories, and Godot `project.godot` files. It returns a reviewable plan rather than silently modifying a game. An application-owned `IIntegrationWriter` is required to apply the plan, preserving developer control over production projects.
+
+The included visual overview is available at [docs/index.html](docs/index.html). It is static and GitHub Pages-ready: publish the `docs/` directory from the repository’s Pages settings when you want a public site.
+
+## Verification and release standards
+
+Run `ctest --test-dir build -C Debug --output-on-failure` after any change. Current test coverage includes simulation decisions, persistent snapshots, playable operations, action execution, asset validation, synthesis-backend contracts, and game-project integration detection. Before a production release, add your selected engine bridge, licensed asset pack, durable persistence implementation, and any approved voice backend.
+
+## Security and content boundaries
+
+No component accesses real law-enforcement systems, vehicle registries, or identity databases. Voice rendering requires an explicit consent receipt and a developer-provided licensed backend. Project integration never performs unreviewed writes. These boundaries are deliberate: the SDK is designed for fictional, accountable simulation.
