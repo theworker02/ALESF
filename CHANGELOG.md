@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+- Snapshot v19 adds Incident::visit. Rebuild clients and serialize the visit and its statement index. New interviews support scheduled locations, consent, privacy, stress and follow-up. Confidence calculations in recordWitness use the last account per witness. Corrected third-unit dispatch dialogue.
+
+- Snapshot v18 adds Incident::flights. Rebuild C++ clients and include the flight records in custom serializers. Added split foot pursuit, staffing checks, last sightings, chase outcomes and a vehicle_follow --runner example.
+
+- Snapshot v17 embeds active vehicle follows and occupant progress in dispatch incidents. Rebuild SDK clients and serialize the optional Incident::follow field. Added backup arrival checks, controlled stop events and the vehicle_follow example.
+
+- Snapshot v16 stores stolen vehicle descriptions and recipient-specific dispatch alerts. Rebuild C++ clients and update custom serializers. A flagged plate alone now recommends follow-up. Use `startStolenVehicleStop` for an observed plate and description match.
+
+- Snapshot v15 adds in-game fine accounts, receipts, dismissal notices and camera state. Dismissal clears routine traffic results and returns paid credits. Rebuild SDK consumers.
+- Added camera sightings, investigation-linked plate watches, officer verification and temporary puzzle access. The dispatch examples include camera_game and refund notices in footage_viewer.
+
+- Added IA pattern suspensions, traffic action records, case reopening and separate decisions to uphold or dismiss. Snapshot v14 links case IDs to archived stops and preserves custody corrections. Rebuild SDK consumers.
+
+- Snapshot v13 archives completed stops and saves IA pattern reviews, playback progress and conclusions. The Windows viewer accepts earlier recordings via --prior. Rebuild consumers.
+
+- Added releaseAndReferFalseStop and independent IA replay in the --stop viewer. Snapshot v12 preserves the source segment key, review notes and release rationale. Rebuild SDK consumers.
+
+- Added roadside supervisor review, personal playback during recording, command transfer and documented release. Snapshot v11 stores both accounts and decision history for the latest stop per driver. The Windows viewer now accepts --stop.
+
+- Drivers can request a higher-ranked supervisor before or after presenting documents. Pending requests retry on tick. Hosts should route units on TrafficSupervisorAssigned and acknowledge arrival.
+- Snapshot v10 adds pursuit and automatic recording state, supervisor arrivals and seeded camera audits. The Windows footage viewer accepts --audit. Rebuild all consumers.
+
+- Added complaint intake, abandoned-call reassignment, arrival-report discrepancies, in-contact camera shutdown review, officer force reports and disciplinary appeals. Snapshot v9 stores camera intervals, playback progress and appeal decisions. Personal review is now the default. Legacy automated bribe examples explicitly opt in.
+
+- Added configurable progressive discipline, duty restrictions, case-linked warrant dispatch and officer custody. Snapshot v8 retains administrative decisions, prior sustained counts, suspension deadlines and warrant references.
+
+- Added officer witness reports, supervisor intake, independent Internal Affairs assignments, body-camera evidence markers, a playback adapter and review findings. Snapshot v7 preserves pending reviews and investigator reservations.
+
+- Added business alarms, officer emergency broadcasts, traffic stop diversion and verified false alarms. Added Dallas-inspired ranks, configurable patrol pauses, dialogue styles, misconduct referrals and civilian vehicle identity checks. Rebuild consumers for snapshot v6. Explicitly designate supervisors or use sergeant and above.
+
+- Added confirmed officer-down calls with distinct backup, supervisor and medical slots. Added per-observer conduct reviews and an optional custody entry point. Snapshot v5 stores supervisor eligibility, agency rules and review history.
+
+- Added optional paired police dispatch, officer-requested cover, timed radio checks and partner verification. Snapshot v4 retains checks across reloads. Rebuild C++ consumers against the updated headers.
+
 ## 1.0.0 — 2026-12-12
 
 First public SDK release.

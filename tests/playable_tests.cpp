@@ -21,6 +21,8 @@ int main() {
                          {{"kit", "medical", "First aid", 1}}}));
   assert(sim.setEmergencyLights("officer", "unit-1", true, 1));
   assert(sim.setSiren("undercover", "unit-1", SirenMode::Wail, 2));
+  assert(!sim.setSiren("impostor", "unit-1", SirenMode::Off, 3));
+  assert(sim.vehicles().at("unit-1").siren == SirenMode::Wail);
   assert(!sim.setEmergencyLights("impostor", "unit-1", true, 3));
   auto recognition =
       sim.recognize({"observer", "metro", "", {}, {.experience = .9}},

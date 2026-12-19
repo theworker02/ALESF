@@ -2,10 +2,37 @@ cmake_minimum_required(VERSION 3.20)
 project(CivicSentinel VERSION 1.0.0 LANGUAGES CXX)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-add_library(civic_sentinel src/simulation.cpp src/runtime.cpp src/assets.cpp src/voice.cpp src/integration.cpp)
+add_library(civic_sentinel
+  src/core/simulation.cpp
+  src/core/response.cpp
+  src/core/officer_safety.cpp
+  src/core/conduct.cpp
+  src/core/panic.cpp
+  src/core/personnel.cpp
+  src/core/internal_affairs.cpp
+  src/core/discipline.cpp
+  src/core/complaints.cpp
+  src/core/footage.cpp
+  src/core/camera_audits.cpp
+  src/core/stop_review.cpp
+  src/core/stop_history.cpp
+  src/core/traffic_remedies.cpp
+  src/core/civilian_relief.cpp
+  src/core/city_cameras.cpp
+  src/core/stolen_vehicles.cpp
+  src/core/vehicle_follow.cpp
+  src/core/foot_pursuit.cpp
+  src/core/witness_visits.cpp
+  src/runtime/action_runtime.cpp
+  src/assets/asset_registry.cpp
+  src/audio/voice_synthesis.cpp
+  src/integration/project_integration.cpp
+  src/composition/profiles.cpp
+  src/composition/scenarios.cpp
+  src/policy/encounter_governance.cpp)
 add_library(CivicSentinel::civic_sentinel ALIAS civic_sentinel)
 target_compile_features(civic_sentinel PUBLIC cxx_std_20)
-target_include_directories(civic_sentinel PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+target_include_directories(civic_sentinel PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_options(civic_sentinel PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive-> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>)
 
 install(TARGETS civic_sentinel EXPORT CivicSentinelTargets
@@ -17,28 +44,84 @@ install(EXPORT CivicSentinelTargets NAMESPACE CivicSentinel:: DESTINATION ${CMAK
 configure_package_config_file(cmake/CivicSentinelConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/CivicSentinelConfig.cmake INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CivicSentinel)
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/CivicSentinelConfigVersion.cmake VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/CivicSentinelConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/CivicSentinelConfigVersion.cmake DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/CivicSentinel)
-include(CTest)
-if(BUILD_TESTING)
-  add_executable(civic_sentinel_tests tests/simulation_tests.cpp)
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  include(CTest)
+endif()
+if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  # Test executables use assert for checks and setup, including Release builds.
+  if(MSVC)
+    add_compile_options("/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/assertions.hpp")
+  else()
+    add_compile_options(-UNDEBUG)
+  endif()
+  add_executable(civic_sentinel_tests tests/core/simulation_tests.cpp)
   target_link_libraries(civic_sentinel_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_tests COMMAND civic_sentinel_tests)
+  add_executable(civic_sentinel_response_tests tests/core/response_tests.cpp)
+  target_link_libraries(civic_sentinel_response_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_response_tests COMMAND civic_sentinel_response_tests)
+  add_executable(civic_sentinel_safety_tests tests/core/officer_safety_tests.cpp)
+  target_link_libraries(civic_sentinel_safety_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_safety_tests COMMAND civic_sentinel_safety_tests)
+  add_executable(civic_sentinel_emergency_tests tests/core/emergency_tests.cpp)
+  target_link_libraries(civic_sentinel_emergency_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_emergency_tests COMMAND civic_sentinel_emergency_tests)
+  add_executable(civic_sentinel_panic_tests tests/core/panic_tests.cpp)
+  target_link_libraries(civic_sentinel_panic_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_panic_tests COMMAND civic_sentinel_panic_tests)
+  add_executable(civic_sentinel_ia_tests tests/core/internal_affairs_tests.cpp)
+  target_link_libraries(civic_sentinel_ia_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_ia_tests COMMAND civic_sentinel_ia_tests)
+  add_executable(civic_sentinel_discipline_tests tests/core/discipline_tests.cpp)
+  target_link_libraries(civic_sentinel_discipline_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_discipline_tests COMMAND civic_sentinel_discipline_tests)
+  add_executable(civic_sentinel_inquiry_tests tests/core/inquiry_tests.cpp)
+  target_link_libraries(civic_sentinel_inquiry_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_inquiry_tests COMMAND civic_sentinel_inquiry_tests)
+  add_executable(civic_sentinel_camera_tests tests/core/camera_tests.cpp)
+  target_link_libraries(civic_sentinel_camera_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_camera_tests COMMAND civic_sentinel_camera_tests)
+  add_executable(civic_sentinel_stop_review_tests tests/core/stop_review_tests.cpp)
+  target_link_libraries(civic_sentinel_stop_review_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_stop_review_tests COMMAND civic_sentinel_stop_review_tests)
+  add_executable(civic_sentinel_city_camera_tests tests/core/city_camera_tests.cpp)
+  target_link_libraries(civic_sentinel_city_camera_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_city_camera_tests COMMAND civic_sentinel_city_camera_tests)
+  add_executable(civic_sentinel_visit_tests tests/core/witness_visit_tests.cpp)
+  target_link_libraries(civic_sentinel_visit_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_visit_tests COMMAND civic_sentinel_visit_tests)
   add_executable(civic_sentinel_playable_tests tests/playable_tests.cpp)
   target_link_libraries(civic_sentinel_playable_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_playable_tests COMMAND civic_sentinel_playable_tests)
-  add_executable(civic_sentinel_runtime_tests tests/runtime_tests.cpp)
+  add_executable(civic_sentinel_runtime_tests tests/runtime/action_runtime_tests.cpp)
   target_link_libraries(civic_sentinel_runtime_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_runtime_tests COMMAND civic_sentinel_runtime_tests)
-  add_executable(civic_sentinel_assets_tests tests/assets_tests.cpp)
+  add_executable(civic_sentinel_assets_tests tests/assets/asset_registry_tests.cpp)
   target_link_libraries(civic_sentinel_assets_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_assets_tests COMMAND civic_sentinel_assets_tests)
-  add_executable(civic_sentinel_voice_tests tests/voice_tests.cpp)
+  add_executable(civic_sentinel_voice_tests tests/audio/voice_synthesis_tests.cpp)
   target_link_libraries(civic_sentinel_voice_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_voice_tests COMMAND civic_sentinel_voice_tests)
-  add_executable(civic_sentinel_integration_tests tests/integration_tests.cpp)
+  add_executable(civic_sentinel_integration_tests tests/integration/project_integration_tests.cpp)
   target_link_libraries(civic_sentinel_integration_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_integration_tests COMMAND civic_sentinel_integration_tests)
+  add_executable(civic_sentinel_composition_tests tests/composition/composition_tests.cpp)
+  target_link_libraries(civic_sentinel_composition_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_composition_tests COMMAND civic_sentinel_composition_tests)
+  add_executable(civic_sentinel_policy_tests tests/policy/encounter_governance_tests.cpp)
+  target_link_libraries(civic_sentinel_policy_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_policy_tests COMMAND civic_sentinel_policy_tests)
 endif()
 
+option(CIVIC_SENTINEL_BUILD_EXAMPLES "Build CivicSentinel examples" OFF)
+if(CIVIC_SENTINEL_BUILD_EXAMPLES)
+  add_executable(civic_sentinel_scenario_runner examples/scenario_runner.cpp)
+  target_link_libraries(civic_sentinel_scenario_runner PRIVATE civic_sentinel)
+endif()
+
+if(NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  return()
+endif()
 set(CPACK_PACKAGE_NAME "CivicSentinel")
 set(CPACK_PACKAGE_VENDOR "Magnexis")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})

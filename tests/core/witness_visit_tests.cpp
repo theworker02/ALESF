@@ -1,0 +1,84 @@
+#include "civic_sentinel/simulation.hpp"
+#include <cassert>
+#include <limits>
+using namespace civic_sentinel;
+int main() {
+  InMemoryPersistence db;
+  Simulation s(db);
+  assert(s.addAgency({"pd", "Central", Service::Police, {{0, 0}, {500, 500}}}));
+  assert(
+      s.addAgency({"other", "Other", Service::Police, {{0, 0}, {500, 500}}}));
+  assert(s.addOfficer({"lead", "pd", "Patrol", {1, 0}}));
+  assert(s.addOfficer({"peer", "pd", "Patrol", {300, 0}}));
+  assert(s.addOfficer({"outside", "other", "Other", {50, 0}}));
+  assert(s.openInvestigation({"theft", "pd", "Theft"}));
+  assert(!s.scheduleWitnessVisit("home", "missing", "w", VisitPlace::Home,
+                                 {50, 0}, 10));
+  assert(s.scheduleWitnessVisit("home", "theft", "w", VisitPlace::Home, {50, 0},
+                                10));
+  assert(!s.scheduleWitnessVisit("copy", "theft", "w", VisitPlace::Home,
+                                 {50, 0}, 10));
+  assert(s.dispatch(9).empty());
+  assert(s.dispatch(10).at(0).officerId == "lead");
+  WitnessContact w;
+  w.account = "It was a red van.";
+  assert(!s.interviewWitness("home", "lead", w, 11));
+  assert(!s.updateTravel({"home", "lead", TravelEvent::Arrived, {1, 0}, 12}));
+  assert(s.updateTravel({"home", "lead", TravelEvent::Arrived, {50, 0}, 13}));
+  assert(!s.resolveIncident("home", 13));
+  assert(!s.interviewWitness("home", "peer", w, 14));
+  auto saved = s.snapshot(13);
+  w.reliability = std::numeric_limits<double>::quiet_NaN();
+  assert(!s.interviewWitness("home", "lead", w, 14));
+  w.reliability = .8;
+  auto check = [&](WitnessContact c, VisitOutcome outcome) {
+    assert(s.interviewWitness("home", "lead", c, 14) == outcome);
+    assert(s.investigations().at("theft").witnesses.empty());
+    assert(s.knowledgeFor("lead", "theft", 14).empty());
+    assert(s.officers().at("lead").state == UnitState::Available);
+    assert(s.restore(s.snapshot(14)));
+    assert(s.restore(saved));
+  };
+  auto alternative = w;
+  alternative.present = false;
+  check(alternative, VisitOutcome::Absent);
+  alternative = w;
+  alternative.interpreterNeeded = true;
+  check(alternative, VisitOutcome::NeedsInterpreter);
+  alternative = w;
+  alternative.privateSetting = false;
+  check(alternative, VisitOutcome::NeedsPrivacy);
+  alternative = w;
+  alternative.distress = .9;
+  check(alternative, VisitOutcome::Reschedule);
+  alternative = w;
+  alternative.choice = WitnessChoice::Decline;
+  check(alternative, VisitOutcome::Declined);
+  check({}, VisitOutcome::NoRecall);
+  assert(s.interviewWitness("home", "lead", w, 14) == VisitOutcome::Statement);
+  assert(!s.interviewWitness("home", "lead", w, 14));
+  assert(s.knowledgeFor("lead", "theft", 14).size() == 1);
+  assert(s.knowledgeFor("peer", "theft", 14).empty());
+  assert(s.assessThreat("lead", "theft", 14).threshold == LegalThreshold::None);
+  assert(s.scheduleWitnessVisit("follow", "theft", "w", VisitPlace::Station,
+                                {55, 0}, 30));
+  assert(s.dispatch(30).at(0).officerId == "lead");
+  assert(s.updateTravel({"follow", "lead", TravelEvent::Arrived, {55, 0}, 31}));
+  w.account = "I remember a blue van now.";
+  w.reliability = .5;
+  w.willingness = .37;
+  assert(s.interviewWitness("follow", "lead", w, 32) == VisitOutcome::Revised);
+  assert(s.restore(s.snapshot(32)));
+  const auto &file = s.investigations().at("theft");
+  assert(file.witnesses.size() == 2 &&
+         file.witnesses[0].account == "It was a red van.");
+  assert(file.leadConfidence == .5);
+  auto bad = s.snapshot(32);
+  bad.incidents.front().visit->statement = 99;
+  assert(!s.restore(bad));
+  assert(s.scheduleWitnessVisit("office", "theft", "w", VisitPlace::Workplace,
+                                {50, 0}, 40));
+  assert(s.dispatch(40).size() == 1);
+  assert(s.cancelWitnessVisit("office", 41));
+  assert(s.restore(s.snapshot(41)));
+}

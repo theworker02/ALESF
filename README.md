@@ -1,10 +1,46 @@
 # ALESF: CivicSentinel
 
+Run `bin\witness_visit.exe` for a [witness follow-up](docs/WITNESS_VISITS.md) that starts at a crash scene, continues at home and ends with a revised account at the station.
+
+Run `bin\vehicle_follow.exe --runner` to see [a split response](docs/CITY_CAMERAS.md#when-an-occupant-runs). One officer pursues a fleeing passenger while two remain at the vehicle and continue the exit sequence.
+
+[Follow a verified stolen vehicle and request backup](docs/CITY_CAMERAS.md#follow-and-controlled-stop). Run `bin\vehicle_follow.exe` to see the driver and two passengers receive separate exit orders after backup arrives.
+
+[Stolen vehicle dispatch](docs/CITY_CAMERAS.md#stolen-vehicle-dispatch) sends nearby patrols a plate and description. Try `bin\stolen_vehicle.exe` in the Windows SDK. Enter `TQ-481 Danton Courier red`, then `TQ-481 Danton Courier blue` to see how a color mismatch changes the outcome.
+
+Dismissals now [notify the driver, return paid credits and clear routine records](docs/CIVILIAN_RELIEF.md). The [city camera network](docs/CITY_CAMERAS.md) includes plate alerts, officer verification and a playable, fictional camera puzzle. Run `bin\camera_game.exe` from the Windows SDK in a terminal.
+
+After a documented pattern of false stops, [IA command can suspend an officer and investigators can reopen linked cases](docs/INTERNAL_AFFAIRS.md#suspension-and-case-correction). An authorized reviewer rules separately on each citation or arrest.
+
+After Internal Affairs corroborates a false traffic-stop report, the investigator can [review the officer’s earlier stops](docs/INTERNAL_AFFAIRS.md#reviewing-earlier-stops) and replay retained camera segments. The Windows viewer accepts repeatable `--prior` arguments in `--stop` mode.
+
+Supervisors who suspect an officer knowingly gave false grounds for a stop can [release the driver and refer the evidence to Internal Affairs](docs/INTERNAL_AFFAIRS.md#false-grounds-for-a-stop). The Windows viewer demonstrates both reviews with `footage_viewer.exe clip.rgba --stop`.
+
+Drivers can [request a higher-ranked supervisor](docs/PANIC.md#driver-requests) at any point during a stop. The supervisor can [hear both sides and review the original camera segment](docs/PANIC.md#roadside-review) before taking command or releasing the driver. [Automatic body cameras and random reviews](docs/INTERNAL_AFFAIRS.md#automatic-recording-and-random-review) connect these encounters to evidence playback and Internal Affairs.
+
 <p align="center"><img src="assets/civicsentinel-logo.png" width="180" alt="CivicSentinel logo"></p>
 
 **CivicSentinel** is a portable C++20 framework for believable, autonomous public-safety simulation. It is engine-independent: it has no rendering, physics, navigation, networking, or game-engine dependency.
 
 It models persistent officer memory, dispatch ranking, agencies and mutual aid, investigations with imperfect witnesses, traffic enforcement, personality-driven response plans, non-lethal custody flow, adaptive incident severity, emergency coordination, and finite unit availability.
+
+## Try a response that goes wrong
+
+The [complaint and appeal guide](docs/INTERNAL_AFFAIRS.md) covers civilian complaints, force reports, dispatch discrepancies and personal footage review. The [Windows viewer](examples/dispatch_game/footage_viewer.cpp) displays a supplied RGBA clip through the assigned investigator's access checks.
+
+The [discipline example](examples/dispatch_game/discipline.cpp) follows three sustained findings through suspension, demotion and termination. A separate court order starts an arrest, transport and booking. See the [discipline and custody contract](docs/INTERNAL_AFFAIRS.md#discipline-and-custody).
+
+Run [internal_affairs](examples/dispatch_game/internal_affairs.cpp) to follow a witnessed bribe from a traffic stop to supervisor intake, two body-camera reviews and a recorded finding. See [witness reporting and camera integration](docs/INTERNAL_AFFAIRS.md) for the simulation and playback APIs.
+
+The [panic_response example](examples/dispatch_game/panic.cpp) follows a routine traffic stop interrupted by a restaurant alarm. The responder presses a distress button, dispatch sends backup, and a sergeant questions a claimed police identity. See the [panic and personnel guide](docs/PANIC.md) for event contracts and policy defaults.
+
+Run [emergency_response](examples/dispatch_game/emergency.cpp) to see a noise complaint, an independent officer medical emergency and a competing collision. The [response guide](docs/RESPONSE.md#officer-down-and-competing-calls) explains supervisor staffing, evidence checks and agency custody rules.
+
+In the [officer safety example](examples/dispatch_game/safety.cpp), interference swallows a patrol officer's check-in. Dispatch retries, sends a second unit and waits for confirmation before closing the call. Enable paired dispatch or timed checks per incident in the [response guide](docs/RESPONSE.md#officer-safety).
+
+An officer responding to a robbery hits a tree. Dispatch sends another officer to the bank and routes a tow truck to the collision. Injuries can draw an ambulance from the same pool used by other calls. If no crew can reach the scene, the service request stays open.
+
+The [standalone C++20 example](examples/dispatch_game/main.cpp) works with an installed SDK or an embedded source checkout. The [integration guide](docs/RESPONSE.md) covers movement events, route closures, service availability, save migration and recovery.
 
 ## System map
 
@@ -88,11 +124,32 @@ The core now supports knowledge-driven behavior rather than global player awaren
 
 | Header | Purpose |
 | --- | --- |
-| `simulation.hpp` | Dispatch, agencies, memory, investigations, custody, radio, apprehension, vehicles, and identities. |
-| `runtime.hpp` | Engine-neutral action sequencing, resource reservation, completion, failure, and cancellation. |
-| `assets.hpp` | Portable versioned asset manifests and semantic animation/audio/vehicle keys. |
-| `voice.hpp` | Consent-gated fictional voice-profile routing to a developer-provided synthesis backend. |
-| `integration.hpp` | Read-only Unreal, Unity, and Godot project detection plus explicit install plans. |
+| `core/simulation.hpp` | Dispatch, agencies, memory, investigations, custody, radio, apprehension, vehicles, and identities. |
+| `runtime/action_runtime.hpp` | Engine-neutral action sequencing, resource reservation, completion, failure, and cancellation. |
+| `assets/asset_registry.hpp` | Portable versioned asset manifests and semantic animation/audio/vehicle keys. |
+| `audio/voice_synthesis.hpp` | Consent-gated fictional voice-profile routing to a developer-provided synthesis backend. |
+| `integration/project_integration.hpp` | Read-only Unreal, Unity, and Godot project detection plus explicit install plans. |
+| `composition/profiles.hpp` | Reusable arcade, simulation, and systemic configuration presets. |
+| `composition/scenarios.hpp` | Portable starter scenarios for open-world, stealth, and public-safety games. |
+| `policy/encounter_governance.hpp` | Configurable de-escalation, intervention, medical-aid, and review obligations. |
+
+## Composition and game-style templates
+
+`ProfileCatalog` and `ScenarioLibrary` add a composition layer above the core API. They let a project start from a suitable fiction-oriented profile without sacrificing control: all returned policies and scenarios can be inspected, modified, or replaced before loading. See [the composition guide](docs/COMPOSITION.md) and build the `civic_sentinel_scenario_runner` example with `-DCIVIC_SENTINEL_BUILD_EXAMPLES=ON`.
+
+## Safety-oriented pursuit defaults
+
+The core does not authorize defensive fire from offense severity, noncompliance, resistance, fleeing, or a generic danger report. A host must explicitly report that an officer was attacked. Pursuit planning favors tracking, containment, and supervision; spike strips are not chosen on every pursuit, and tire targeting is disabled by default. These are high-level fictional simulation choices, not real-world tactical guidance.
+
+Fictional agency vehicles may also opt into a semantic grappler capability. Its persistent session model tracks attachment, a controlled-exit request, release, and a foot-pursuit handoff; the host engine owns all vehicle physics, interaction, animation, and player input.
+
+The domain-organized public layout, dependency direction, and migration compatibility guarantee are documented in [SDK architecture](docs/ARCHITECTURE.md). Legacy flat include paths remain available for v1.x integrations.
+
+For a layer-by-layer rollout into a custom engine, Unreal, Unity, Godot, or a headless service, see the [adoption guide](docs/ADOPTION.md).
+
+## Policy and accountability foundation
+
+The `policy` domain models high-level, configurable governance obligations: preserving life, seeking voluntary compliance where a host reports that it is feasible, intervention on a reported policy violation, medical-aid requests, and incident review. It returns explainable decisions and durable review records—not tactical instructions. [Policy foundations](docs/POLICY_FOUNDATIONS.md) documents the public design references and important limits.
 
 ## Engine adoption
 
