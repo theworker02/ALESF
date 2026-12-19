@@ -931,7 +931,7 @@ class Simulation {
   bool eligiblePatrol(const Officer &, const EntityId &agency) const;
   const PlateWatch *liveAlert(const RadioTransmission &, Tick) const;
   bool canStartStop(const TrafficStop &) const;
-  void activateStop(TrafficStop, bool highRisk = false);
+  void activateStop(TrafficStop, bool deferDocuments = false);
   bool verifyStolen(const EntityId &, const EntityId &, const VehicleObservation &,
                     const EntityId &, const VehicleDescription &, Tick, bool follow);
   bool validateFollows() const;
@@ -1118,6 +1118,7 @@ public:
   bool returnToService(std::string_view officerId, Position position, Tick now);
   const auto &incidents() const { return i_; }
   const auto &officers() const { return o_; }
+  const auto &agencies() const { return a_; }
   ResponsePlan planResponse(const Incident &, const Officer &) const;
   DetectionResult assessDetection(const Officer &,
                                   const DetectionObservation &) const;
@@ -1162,6 +1163,8 @@ public:
   TrafficEnforcementDecision
   assessTrafficViolation(const Officer &, const VehicleObservation &) const;
   bool startTrafficStop(TrafficStop);
+  bool startTrafficStop(TrafficStop, bool deferDocuments);
+  bool requestStopDocuments(const EntityId& driver,const EntityId& lead,Tick);
   bool setStopSafeToRelease(std::string_view civilianId, bool safe, Tick now);
   bool endTrafficStop(std::string_view civilianId, Tick now);
   bool submitDocuments(std::string_view, DocumentStatus, Tick);

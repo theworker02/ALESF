@@ -11,6 +11,20 @@ bool StopDirector::assigned() const {
          it->second.follow->lead == lead_;
 }
 State StopDirector::current(Layer l) const {
+  if (l == Layer::Routine) {
+    auto unit = city_.officers().find(lead_);
+    if (unit == city_.officers().end() || unit->second.restricted() ||
+        !unit->second.distressId.empty() ||
+        (!opened_ && unit->second.state != UnitState::Available))
+      return State::Done;
+  }
+  if (l == Layer::Routine && opened_) {
+    auto stop = city_.trafficStops().find(driver_);
+    if (stop == city_.trafficStops().end() || stop->second.ended ||
+        stop->second.officerId != lead_ || stop->second.startedAt != started_ ||
+        stop->second.vehicleId != vehicle_ || stop->second.supervisorRequested)
+      return State::Done;
+  }
   auto i = static_cast<std::size_t>(l);
   return i < layers_.size() ? layers_[i] : State::Done;
 }
@@ -20,12 +34,14 @@ void StopDirector::set(State s) {
 }
 bool StopDirector::enter(State s, Role role) {
   const auto *b = lookup(s);
-  if (!b || b->role != role)
+  if (!b || b->layer == Layer::Routine || b->role != role)
     return false;
   set(s);
   return true;
 }
 bool StopDirector::observe(Layer l, std::string_view guard) {
+  if (l == Layer::Routine)
+    return false;
   auto to = next(current(l), guard);
   if (!to)
     return false;
@@ -49,6 +65,8 @@ bool StopDirector::react(Layer l, Signal e) {
     protective_ = false;
   }
   set(*to);
+  if (l == Layer::Routine && protective_ && lookup(*to)->layer != l)
+    layers_[static_cast<size_t>(l)] = State::Done;
   return true;
 }
 bool StopDirector::animate(ActionRuntime &runtime, State s,
@@ -113,8 +131,8 @@ void radioFilter(std::vector<float> &pcm, unsigned rate) {
 SpeechProvider preRender(State state, const Slots &slots, double stress,
                          unsigned rate, const SpeechProvider &provider) {
   auto b = lookup(state);
-  if (!b || !provider || !(stress >= 0 && stress <= 1) || rate < 8000 ||
-      rate > 96000)
+  if (!b || b->voice.pattern.empty() || !provider ||
+      !(stress >= 0 && stress <= 1) || rate < 8000 || rate > 96000)
     return {};
   auto text = expand(b->voice.pattern, slots);
   if (!text)
@@ -137,9 +155,9 @@ std::optional<Speech> StopDirector::speak(State s, const Slots &slots,
                                           std::uint64_t now, bool fault,
                                           bool openMic) {
   auto b = lookup(s);
-  if (!b || !provider || !(stress >= 0 && stress <= 1) || rate < 8000 ||
-      rate > 96000 || now < clock_ ||
-      now < (b->audio.radio ? radioReady_ : localReady_) ||
+  if (!b || b->voice.pattern.empty() || !provider ||
+      !(stress >= 0 && stress <= 1) || rate < 8000 || rate > 96000 ||
+      now < clock_ || now < (b->audio.radio ? radioReady_ : localReady_) ||
       (s == State::LE_TRAFFIC_ACTIVATE_BWC && !fault) ||
       now >
           std::numeric_limits<std::uint64_t>::max() - timing_.micKeyMs - 70000)

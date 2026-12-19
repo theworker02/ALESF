@@ -1,5 +1,6 @@
 #pragma once
 #include "civic_sentinel/runtime/stop_director.hpp"
+#include <map>
 #include <memory>
 #ifdef ALESF_WITH_OZZ
 namespace civic_sentinel::high_risk {
@@ -27,6 +28,8 @@ struct WorldStimulus {
   LightPose light{};
   float tension{}, bladeDegrees{}, additiveWeight{};
   bool transmitting{};
+  // Model-space targets keyed by the active routine behavior's Stack fields.
+  std::map<std::string, Point, std::less<>> anchors;
 };
 struct OfficerAudioEvent {
   const float *pcm_samples;
@@ -56,6 +59,8 @@ public:
   void bindClip(std::string key, const std::string &path, bool additive);
   void set_stimulus(const WorldStimulus &);
   bool submitSpeech(Speech);
+  bool speakRoutine(const Slots &, double stress, unsigned rate,
+                    const SpeechProvider &, bool openMic = false);
   OfficerFrameOutput tick(float dt);
 };
 } // namespace civic_sentinel::high_risk

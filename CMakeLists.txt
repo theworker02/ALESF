@@ -25,6 +25,7 @@ add_library(civic_sentinel
   src/core/witness_visits.cpp
   src/core/officer_shift.cpp
   src/runtime/stop_director.cpp
+  src/runtime/routine_stop.cpp
   src/runtime/arm_pose.cpp
   src/runtime/action_runtime.cpp
   src/assets/asset_registry.cpp

@@ -38,10 +38,35 @@ enum class State {
   Emergency,
   ForceReview,
   MedicalHandoff,
-  Custody
+  Custody,
+  LE_ROUTINE_VERIFY,
+  LE_ROUTINE_REPORT,
+  LE_ROUTINE_SITE,
+  LE_ROUTINE_SIGNAL,
+  LE_ROUTINE_PARK,
+  LE_ROUTINE_LIGHT,
+  LE_ROUTINE_ROUTE,
+  LE_ROUTINE_DRIVER,
+  LE_ROUTINE_PASSENGER,
+  LE_ROUTINE_TRUNK,
+  LE_ROUTINE_REAR,
+  LE_ROUTINE_GREET,
+  LE_ROUTINE_REASON,
+  LE_ROUTINE_LISTEN,
+  LE_ROUTINE_CALM,
+  LE_ROUTINE_LICENSE,
+  LE_ROUTINE_SEPARATE,
+  LE_ROUTINE_REGISTRATION,
+  LE_ROUTINE_RECORDS,
+  LE_ROUTINE_REVIEW,
+  LE_ROUTINE_DECIDE,
+  LE_ROUTINE_WARNING,
+  LE_ROUTINE_CITATION,
+  LE_ROUTINE_RETURN,
+  LE_ROUTINE_RELEASE,
 };
 enum class Signal { ON_COMPLY, ON_PASSIVE_RESISTANCE, ON_ACTIVE_RESISTANCE_OR_FLIGHT, ON_IMMINENT_LETHAL_THREAT, ON_TIMEOUT_NO_RESPONSE };
-enum class Layer { Geometry, Assessment, Administration, Coordination };
+enum class Layer { Geometry, Assessment, Administration, Coordination, Routine };
 enum class Role { SOLO, CONTACT_OFFICER, COVER_OFFICER, SUPERVISOR_FLS, PURSUIT_PRIMARY, PURSUIT_SECONDARY, EMS_LIAISON, K9_HANDLER };
 enum class Delivery { CALM_DIRECT, REQUEST_TONE, COMMAND_VOICE, RADIO_ROUTINE, RADIO_URGENT_SIGNAL100 };
 struct Edge { std::string_view guard; State target{}; };
@@ -441,8 +466,13 @@ inline constexpr std::array<Behavior,25> catalog{{
    "Speak only on a confirmed fault. Never report a recording without a valid backend acknowledgment.", "Idaho State Police documents trigger events and equipment reporting. Mount geometry and acknowledgment hooks are proposed adapter behavior.",
    "Idaho State Police - EHP-06-24 equipment and activation https://isp.idaho.gov/wp-content/uploads/Procedures/EHP-06-24-Body-Worn-Cameras.pdf#page=2"},
 }};
+#include "civic_sentinel/policy/routine_catalog.inc"
 constexpr const Behavior *lookup(State state) {
   auto index = static_cast<std::size_t>(state);
+  if(index >= static_cast<std::size_t>(State::LE_ROUTINE_VERIFY)){
+    auto offset=index-static_cast<std::size_t>(State::LE_ROUTINE_VERIFY);
+    return offset<routineCatalog.size()? &routineCatalog[offset]:nullptr;
+  }
   return index < catalog.size() ? &catalog[index] : nullptr;
 }
 constexpr std::optional<State> next(State state, std::string_view guard) {

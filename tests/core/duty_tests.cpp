@@ -67,8 +67,9 @@ void runtime() {
   auto line = d.speak(follow, slots, 1, 8000, synth, 0, false, true);
   assert(line && line->line.route.openMic && line->line.route.local3D);
   assert(line->localPcm == std::vector<float>(800, .25f));
-  assert(line->pcm.front()!=line->localPcm.front());
-  for(float sample:line->pcm)assert(std::isfinite(sample)&&std::abs(sample)<=1);
+  assert(line->pcm.front() != line->localPcm.front());
+  for (float sample : line->pcm)
+    assert(std::isfinite(sample) && std::abs(sample) <= 1);
   assert(line && line->line.startsMs == 180 && line->line.endsMs == 320);
   assert(line->line.voice.rate > 1.08 && line->pcm.size() == 1120);
   assert(d.queueCover(*line, 0));
@@ -105,7 +106,65 @@ Tick play(OfficerShift &shift) {
   }
   return at;
 }
+void routineStops() {
+  InMemoryPersistence store;
+  Simulation city(store);
+  assert(
+      city.addAgency({"pd", "Metro", Service::Police, {{0, 0}, {100, 100}}}));
+  assert(city.addOfficer({"A", "pd", "Lee"}));
+  StopDirector d(city, "stop", "A");
+  Tick now = 1;
+  VehicleObservation car{"car", "driver", {}, 40, 50};
+  assert(!d.beginRoutine(car, now));
+  car.speedKph = 60;
+  std::set<State> visited;
+  auto step = [&](std::string_view guard) {
+    auto state = d.current(Layer::Routine);
+    visited.insert(state);
+    assert(!d.observe(Layer::Routine, guard));
+    assert(!d.advanceRoutine(guard, 0));
+    assert(d.advanceRoutine(guard, ++now, "ticket", 100));
+  };
+  for (bool cite : {false, true}) {
+    assert(d.beginRoutine(car, ++now));
+    step("Verified");
+    assert(!d.advanceRoutine("SiteSafe", now));
+    for (auto g :
+         {"Delivered", "SiteSafe", "Stopped", "Parked", "NoGlare",
+          "DriverClear", "Blocked", "PassengerClear", "AtRear", "Observed",
+          "Checked", "Heard", "Explained", "Distress", "Ready"})
+      step(g);
+    assert(city.trafficStops().at("driver").documents ==
+           DocumentStatus::NotRequested);
+    step("Heard");
+    assert(city.trafficStops().at("driver").documents ==
+           DocumentStatus::Requested);
+    for (auto g : {"Wallet", "Separated", "Shown", "Presented", "Mismatch"})
+      step(g);
+    assert(!d.advanceRoutine("Cleared", now));
+    for (auto g : {"Retry", "Shown", "Presented", "Verified"})
+      step(g);
+    assert(!d.advanceRoutine("Cite", now));
+    step(cite ? "Cite" : "Warn");
+    step("Explained");
+    assert(!d.advanceRoutine("Reentered", now));
+    step("Returned");
+    step("Reentered");
+    assert(city.trafficStops().at("driver").ended);
+    assert(city.trafficRecord("driver").size() == size_t(cite));
+    assert(city.restore(city.snapshot(now)));
+  }
+  assert(visited.size() == 25);
+  assert(d.beginRoutine(car, ++now));
+  step("Verified");
+  step("Delivered");
+  step("SiteSafe");
+  assert(city.endTrafficStop("driver", ++now));
+  assert(d.current(Layer::Routine) == State::Done &&
+         !d.advanceRoutine("Stopped", now));
+}
 int main() {
+  routineStops();
   runtime();
   InMemoryPersistence store;
   Simulation s(store);

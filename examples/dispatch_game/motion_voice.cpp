@@ -2,6 +2,7 @@
 #include "civic_sentinel/runtime/officer_sim.hpp"
 #include <future>
 #include <iostream>
+#include <set>
 #include <source_location>
 using namespace civic_sentinel;
 using namespace civic_sentinel::high_risk;
@@ -114,6 +115,75 @@ int main(int argc, char **argv) try {
             << " samples at " << a->sample_rate << " Hz, " << a->transcript
             << "\n";
   require(!actor.tick(0).audio);
+  require(
+      city.addAgency({"pd", "Metro", Service::Police, {{0, 0}, {100, 100}}}));
+  require(city.addOfficer({"Alpha", "pd", "Lee"}));
+  Tick now = 1;
+  Slots context{{"agency", "Metro"},
+                {"location", "Market Street"},
+                {"vehicle", "blue sedan"},
+                {"phonetic_plate", "Alpha two"}};
+  WorldStimulus routine;
+  routine.layer = Layer::Routine;
+  routine.additiveWeight = .6f;
+  routine.face = Point{0, 1.5f, 2};
+  routine.mic = Point{.22f, 1.25f, 0};
+  actor.tick(20);
+  std::set<State> seen;
+  int spoken = 0;
+  auto step = [&](std::string_view event) {
+    auto current = director.current(Layer::Routine);
+    auto b = lookup(current);
+    require(b != nullptr);
+    bool fresh = seen.insert(current).second;
+    routine.anchors.clear();
+    actor.set_stimulus(routine);
+    auto neutral = actor.tick(0).bone_matrices[right];
+    routine.anchors[std::string(b->animation.gaze)] = {.2f, 1, 1};
+    if (b->animation.dominant != "NONE")
+      routine.anchors[std::string(b->animation.dominant)] = {-.22f, 1.25f,
+                                                             .25f};
+    actor.set_stimulus(routine);
+    auto pose = actor.tick(0);
+    require(pose.state == current && pose.bone_count == first.bone_count);
+    if (b->animation.dominant != "NONE")
+      require(neutral != pose.bone_matrices[right]);
+    if (fresh) {
+      auto renderedLine = preRender(current, director.routineSlots(context), .3,
+                                    24000, provider);
+      bool audible = !b->voice.pattern.empty();
+      require(actor.speakRoutine(context, .3, 24000, renderedLine) == audible);
+      auto out = actor.tick(.2f);
+      require(bool(out.audio) == audible);
+      if (audible) {
+        ++spoken;
+        require(out.audio->sample_count > 2400 &&
+                out.audio->is_radio_transmission == b->audio.radio);
+        require(std::string_view(out.audio->transcript).find('{') ==
+                std::string_view::npos);
+      }
+    }
+    actor.tick(20);
+    require(director.advanceRoutine(event, ++now, "citation", 75));
+  };
+  for (bool cite : {false, true}) {
+    require(director.beginRoutine({"car", "driver", {}, 62, 50}, ++now));
+    for (auto g :
+         {"Verified", "Delivered", "SiteSafe", "Stopped", "Parked", "NoGlare"})
+      step(g);
+    step(cite ? "DriverClear" : "PassengerClear");
+    for (auto g :
+         {"AtRear", "Observed", "Checked", "Heard", "Explained", "Distress",
+          "Ready", "Heard", "Wallet", "Separated", "Shown", "Presented",
+          "Mismatch", "Retry", "Shown", "Presented", "Verified"})
+      step(g);
+    step(cite ? "Cite" : "Warn");
+    for (auto g : {"Explained", "Returned", "Reentered"})
+      step(g);
+  }
+  require(seen.size() == 25 && spoken == 12);
+  std::cout << seen.size() << " routine poses, " << spoken
+            << " synthesized lines\n";
   try {
     actor.tick(-1);
     return 1;

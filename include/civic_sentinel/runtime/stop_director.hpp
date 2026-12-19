@@ -33,9 +33,13 @@ class StopDirector {
   std::optional<std::uint64_t> delivery_;
   std::optional<std::uint64_t> coverLineEnd_;
   std::uint64_t localReady_{}, radioReady_{}, clock_{};
-  std::array<State, 4> layers_{State::Done, State::LE_TRAFFIC_CLASSIFY_RISK,
+  std::array<State, 5> layers_{State::Done, State::LE_TRAFFIC_CLASSIFY_RISK,
                                State::LE_TRAFFIC_ACTIVATE_BWC,
-                               State::LE_TRAFFIC_FOLLOW_OBSERVED};
+                               State::LE_TRAFFIC_FOLLOW_OBSERVED, State::Done};
+  EntityId driver_, vehicle_;
+  std::string grounds_;
+  Tick routineTime_{}, started_{};
+  bool holding_{}, opened_{};
   bool protective_{};
   bool assigned() const;
   void set(State);
@@ -43,6 +47,10 @@ class StopDirector {
 public:
   StopDirector(Simulation &, EntityId incident, EntityId lead, Timing = {});
   State current(Layer) const;
+  bool beginRoutine(const VehicleObservation &, Tick);
+  bool advanceRoutine(std::string_view guard, Tick now, EntityId caseId = {},
+                      Credits fine = 0);
+  Slots routineSlots(Slots context) const;
   bool enter(State, Role);
   bool observe(Layer, std::string_view guard);
   bool react(Layer, Signal);

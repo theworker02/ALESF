@@ -985,6 +985,9 @@ Simulation::assessTrafficViolation(const Officer &,
   return d;
 }
 bool Simulation::startTrafficStop(TrafficStop x) {
+  return startTrafficStop(std::move(x), false);
+}
+bool Simulation::startTrafficStop(TrafficStop x, bool deferDocuments) {
   for (const auto &[_, call] : i_)
     if (call.follow && (call.follow->vehicle == x.vehicleId ||
         call.follow->driver == x.civilianId ||
@@ -993,7 +996,7 @@ bool Simulation::startTrafficStop(TrafficStop x) {
       return false;
   if (!canStartStop(x))
     return false;
-  activateStop(std::move(x));
+  activateStop(std::move(x),deferDocuments);
   return true;
 }
 bool Simulation::canStartStop(const TrafficStop &x) const {
@@ -1015,19 +1018,19 @@ bool Simulation::canStartStop(const TrafficStop &x) const {
       return false;
   return true;
 }
-void Simulation::activateStop(TrafficStop x, bool highRisk) {
+void Simulation::activateStop(TrafficStop x, bool deferDocuments) {
   auto &unit = o_.at(x.officerId);
   if (!unit.response)
     unit.state = UnitState::TrafficStop;
   unit.activity = DutyActivity::Patrol;
   unit.resumePatrolAt = 0;
-  x.documents = highRisk ? DocumentStatus::NotRequested : DocumentStatus::Requested;
+  x.documents = deferDocuments ? DocumentStatus::NotRequested : DocumentStatus::Requested;
   x.startedAt = x.updatedAt;
   t_.insert_or_assign(x.civilianId, x);
   ensureCamera(unit,x.updatedAt);
   t_.at(x.civilianId).initialRecording = unit.recordingId;
   emit({SimulationEventKind::TrafficStopStarted, x.updatedAt, x.civilianId, x.officerId, x.vehicleId});
-  if (highRisk) return;
+  if (deferDocuments) return;
   const char *line = "May I see your license and registration, please?";
   if (!x.safeToRelease || unit.personality.demeanor == Demeanor::Serious)
     line = "License and registration, please.";
@@ -1036,6 +1039,14 @@ void Simulation::activateStop(TrafficStop x, bool highRisk) {
   else if (unit.personality.demeanor == Demeanor::Friendly)
     line = "Hi there. When you're ready, may I see your license and registration?";
   emit({SimulationEventKind::OfficerDialogue, x.updatedAt, unit.id, x.civilianId, line});
+}
+bool Simulation::requestStopDocuments(const EntityId& driver,const EntityId& lead,Tick now){
+  auto it=t_.find(driver);
+  if(it==t_.end()||it->second.ended||it->second.officerId!=lead||it->second.updatedAt>now)return false;
+  if(auto& response=o_.at(lead).response;response&&i_.at(response->incidentId).follow)return false;
+  it->second.documents=DocumentStatus::Requested;
+  it->second.updatedAt=now;
+  return true;
 }
 bool Simulation::submitDocuments(std::string_view id, DocumentStatus d,
                                  Tick now) {

@@ -90,6 +90,7 @@ struct OfficerSim::Impl {
   ozz::vector<m::SimdFloat4> mask;
   std::vector<Matrix> local, model;
   std::optional<Speech> pending, playing;
+  std::optional<State> scheduledRoutine;
   OfficerAudioEvent event{};
   double ms{};
   int index(std::string_view name) const {
@@ -213,9 +214,20 @@ struct OfficerSim::Impl {
     refresh();
     reach(rig.leftLeg, input.leftPlant);
     reach(rig.rightLeg, input.rightPlant);
-    if (input.tension >= rig.beltThreshold)
+    const auto anchor = [&](std::string_view key) -> std::optional<Point> {
+      if (input.layer == Layer::Routine && key != "NONE") {
+        auto it = input.anchors.find(key);
+        if (it != input.anchors.end())
+          return it->second;
+      }
+      return {};
+    };
+    if (auto goal = anchor(stack.dominant))
+      reach(rig.right, goal);
+    else if (input.tension >= rig.beltThreshold)
       reach(rig.right, input.belt);
-    if (radio)
+    if (radio ||
+        (stack.support == "SHOULDER_MIC" && input.layer == Layer::Routine))
       reach(rig.left, input.mic);
     else if (input.light == LightPose::Eye)
       reach(rig.left, input.eyeLight);
@@ -224,6 +236,12 @@ struct OfficerSim::Impl {
     auto target = input.hands       ? input.hands
                   : input.waistband ? input.waistband
                                     : input.face;
+    if (auto focus = anchor(stack.gaze))
+      target = focus;
+    else if (input.layer == Layer::Routine && stack.gaze == "FACE")
+      target = input.face;
+    else if (input.layer == Layer::Routine && stack.gaze != "HANDS")
+      target.reset();
     if (target) {
       aim(require(rig.head), *target, .65f);
       for (auto &eye : rig.eyes)
@@ -268,7 +286,29 @@ void OfficerSim::set_stimulus(const WorldStimulus &s) {
       for (float v : *p)
         if (!std::isfinite(v))
           throw std::invalid_argument("Invalid anchor");
+  for (auto &[_, p] : s.anchors)
+    for (float v : p)
+      if (!std::isfinite(v))
+        throw std::invalid_argument("Invalid routine anchor");
   impl->input = s;
+}
+bool OfficerSim::speakRoutine(const Slots &context, double stress,
+                              unsigned rate, const SpeechProvider &provider,
+                              bool openMic) {
+  auto &p = *impl;
+  if (p.pending || (p.playing && p.playing->line.endsMs > p.ms) ||
+      p.ms >= static_cast<double>(UINT64_MAX))
+    return false;
+  auto state = p.director.current(Layer::Routine);
+  if (state == State::Done)
+    return false;
+  auto speech =
+      p.director.speak(state, p.director.routineSlots(context), stress, rate,
+                       provider, static_cast<uint64_t>(p.ms), false, openMic);
+  if (!speech || !submitSpeech(std::move(*speech)))
+    return false;
+  p.scheduledRoutine = state;
+  return true;
 }
 bool OfficerSim::submitSpeech(Speech line) {
   auto &p = *impl;
@@ -294,7 +334,13 @@ OfficerFrameOutput OfficerSim::tick(float dt) {
   State state = p.director.current(s.layer);
   auto b = lookup(state);
   const OfficerAudioEvent *audio = nullptr;
+  if (p.scheduledRoutine &&
+      p.director.current(Layer::Routine) != *p.scheduledRoutine) {
+    p.pending.reset();
+    p.scheduledRoutine.reset();
+  }
   if (p.pending && p.ms >= p.pending->line.startsMs) {
+    p.scheduledRoutine.reset();
     p.playing = std::move(p.pending);
     p.pending.reset();
     auto &line = *p.playing;

@@ -1,5 +1,7 @@
 # ALESF: CivicSentinel
 
+[Routine traffic stops](docs/ROUTINE_STOPS.md) adds 25 event-driven behaviors for approach selection, driver communication, document handling, warnings, citations and safe reentry. The same officer runtime drives skeletal poses, IK and offline voice.
+
 [Officer motion and offline speech](docs/MOTION_VOICE.md) covers the C++20 frame API, embedded ozz runtime, optional sherpa-onnx CPU provider, audio routing and integration test. Use the [authoring instructions](docs/BEHAVIOR_AUTHORING.md) for new catalog entries.
 
 Play an officer shift with `bin\officer_shift.exe` or use `--untimed`. See the [integration guide](docs/OFFICER_DUTY.md) for player checks, staffing changes, radio delivery, speech and arm IK. The [Domain 3 catalog](docs/HIGH_RISK_CATALOG.md) contains 25 high-risk vehicle stop behaviors with five reaction branches each.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added 25 routine stop states, deferred document requests, interactive document review, citation recording, named model-space targets and offline speech integration. Rebuild SDK clients for the updated StopDirector and WorldStimulus layouts.
+
 - Added OfficerSim, embedded ozz 0.16 sampling, additive masking, two-bone and aim IK, offline VITS synthesis, open-mic routing and worker-side pre-rendering. Rebuild binary consumers for the new Speech layout and speak signature.
 
 - Snapshot v20 adds officer layoff history and observer-specific undercover suspicion. Rebuild C++ consumers and update custom serializers. The existing suspension, firing and appeal rules remain separate from staffing changes.
