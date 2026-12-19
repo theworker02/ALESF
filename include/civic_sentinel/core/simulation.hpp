@@ -322,6 +322,14 @@ struct Agency {
   AgencyPolicy policy{};
   size_t personnelLimit{}, vehicleLimit{};
 };
+enum class LayoffReason { FundingCut, Reorganization, ReducedWork };
+struct LayoffRecord {
+  EntityId commander;
+  LayoffReason reason{};
+  Tick effectiveAt{};
+  EntityId recalledBy{};
+  Tick recalledAt{};
+};
 struct Officer {
   EntityId id, agencyId;
   std::string name;
@@ -347,7 +355,10 @@ struct Officer {
   EntityId pursuitIncident{};
   Tick pursuitStarted{};
   bool trafficReviewAuthority = false;
-  bool restricted() const { return suspendedUntil || terminated || inCustody; }
+  std::vector<LayoffRecord> layoffs{};
+  std::unordered_map<EntityId, double> coverSuspicion{};
+  bool laidOff() const { return !layoffs.empty() && layoffs.back().recalledBy.empty(); }
+  bool restricted() const { return suspendedUntil || terminated || inCustody || laidOff(); }
   bool canSupervise() const { return !restricted() && (supervisor || rank >= PoliceRank::Sergeant); }
 };
 struct EncounterMemory {
@@ -848,7 +859,7 @@ enum class SimulationEventKind {
   StolenVehicleVerified, PlateWatchCleared, VehicleFollowStarted,
   HighRiskStopSignaled, OccupantExitOrdered, OccupantSecured, VehicleCleared,
   VehicleFollowCancelled, OccupantFled, FootPursuitStarted, FootPursuitEnded,
-  VisitScheduled, WitnessDialogue, WitnessVisitCompleted
+  VisitScheduled, WitnessDialogue, WitnessVisitCompleted, OfficerLaidOff, OfficerRecalled
 };
 struct SimulationEvent {
   SimulationEventKind kind{};
@@ -858,7 +869,7 @@ struct SimulationEvent {
 };
 using EventSink = std::function<void(const SimulationEvent &)>;
 struct SimulationSnapshot {
-  static constexpr std::uint32_t currentVersion = 19;
+  static constexpr std::uint32_t currentVersion = 20;
   std::uint32_t version = currentVersion;
   Tick capturedAt{};
   Policy policy{};
@@ -885,6 +896,7 @@ struct SimulationSnapshot {
   CityCameraNetwork cityCameras;
 };
 class Simulation {
+  friend class OfficerShift;
   IPersistence &p_;
   Policy policy_{};
   std::unordered_map<EntityId, Agency> a_;
@@ -1032,6 +1044,8 @@ public:
                      AppealStatus result, std::string ruling, Tick now);
   void setFootageReviewer(FootageReviewer review) { footageReviewer_ = std::move(review); }
   const auto &referrals() const { return referrals_; }
+  bool layOffOfficer(const EntityId &officer, const EntityId &commander, LayoffReason, Tick);
+  bool recallOfficer(const EntityId &officer, const EntityId &commander, Tick);
   std::optional<DisciplineAction> decideDiscipline(const EntityId &caseId,
       const EntityId &commanderId, bool sustain, Tick now);
   // The authoritative host verifies the warrant and physical contact.

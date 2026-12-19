@@ -23,6 +23,9 @@ add_library(civic_sentinel
   src/core/vehicle_follow.cpp
   src/core/foot_pursuit.cpp
   src/core/witness_visits.cpp
+  src/core/officer_shift.cpp
+  src/runtime/stop_director.cpp
+  src/runtime/arm_pose.cpp
   src/runtime/action_runtime.cpp
   src/assets/asset_registry.cpp
   src/audio/voice_synthesis.cpp
@@ -31,6 +34,18 @@ add_library(civic_sentinel
   src/composition/scenarios.cpp
   src/policy/encounter_governance.cpp)
 add_library(CivicSentinel::civic_sentinel ALIAS civic_sentinel)
+option(ALESF_WITH_OZZ "Embed ozz-animation runtime" ON)
+if(ALESF_WITH_OZZ)
+  file(GLOB_RECURSE ozz_sources CONFIGURE_DEPENDS third_party/ozz/src/*.cc)
+  add_library(alesf_ozz OBJECT ${ozz_sources})
+  set_target_properties(alesf_ozz PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_compile_features(alesf_ozz PRIVATE cxx_std_17)
+  target_include_directories(alesf_ozz PRIVATE third_party/ozz/include third_party/ozz/src)
+  target_include_directories(civic_sentinel SYSTEM PRIVATE third_party/ozz/include)
+  target_sources(civic_sentinel PRIVATE $<TARGET_OBJECTS:alesf_ozz> src/runtime/officer_sim.cpp)
+  target_compile_definitions(civic_sentinel PUBLIC ALESF_WITH_OZZ=1)
+  install(FILES third_party/ozz/LICENSE.md DESTINATION share/licenses/ozz)
+endif()
 target_compile_features(civic_sentinel PUBLIC cxx_std_20)
 target_include_directories(civic_sentinel PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_options(civic_sentinel PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/W4 /permissive-> $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -Wpedantic>)
@@ -90,6 +105,9 @@ if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
   add_executable(civic_sentinel_visit_tests tests/core/witness_visit_tests.cpp)
   target_link_libraries(civic_sentinel_visit_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_visit_tests COMMAND civic_sentinel_visit_tests)
+  add_executable(civic_sentinel_duty_tests tests/core/duty_tests.cpp)
+  target_link_libraries(civic_sentinel_duty_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_duty_tests COMMAND civic_sentinel_duty_tests)
   add_executable(civic_sentinel_playable_tests tests/playable_tests.cpp)
   target_link_libraries(civic_sentinel_playable_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_playable_tests COMMAND civic_sentinel_playable_tests)

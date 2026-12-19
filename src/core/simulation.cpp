@@ -119,6 +119,9 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
     ag.emplace(value.id, std::move(value));
   }
   for (auto value : x.officers) {
+    for (const auto &[observer, level] : value.coverSuspicion)
+      if (observer.empty() || observer == value.id || !(level >= 0 && level <= 1))
+        return false;
     if (value.id.empty() || of.contains(value.id) ||
         !ag.contains(value.agencyId))
       return false;
@@ -328,6 +331,7 @@ bool Simulation::addAgency(Agency x) {
 bool Simulation::addOfficer(Officer x) {
   if (x.id.empty() || o_.contains(x.id) || !a_.contains(x.agencyId) ||
       x.restricted() || x.resumeAfterRestriction || !x.discipline.empty() ||
+      !x.layoffs.empty() || !x.coverSuspicion.empty() ||
       x.response || !x.awaitingRecovery.empty() || !x.distressId.empty() ||
       x.state == UnitState::TrafficStop || x.activity != DutyActivity::Patrol ||
       !x.recordingId.empty() || x.recordingSince || x.autoRecording ||
@@ -666,7 +670,8 @@ std::optional<ResponseDecision>
 Simulation::updateApprehension(std::string_view id, ComplianceSignal signal,
                                EncounterThreat threat, Tick now) {
   auto it = h_.find(std::string(id));
-  if (it == h_.end() || it->second.state == ApprehensionState::Resolved)
+  if (it == h_.end() || it->second.state == ApprehensionState::Resolved ||
+      now < it->second.updatedAt)
     return std::nullopt;
   auto &x = it->second;
   x.compliance = signal;

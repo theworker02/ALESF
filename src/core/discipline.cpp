@@ -35,6 +35,45 @@ DisciplineAction penalty(const DisciplinePolicy &policy, unsigned prior,
 }
 } // namespace
 
+bool Simulation::layOffOfficer(const EntityId &id, const EntityId &commander,
+                               LayoffReason reason, Tick now) {
+  if (!o_.contains(id) || !o_.contains(commander) ||
+      reason < LayoffReason::FundingCut || reason > LayoffReason::ReducedWork)
+    return false;
+  auto &u = o_.at(id);
+  const auto &chief = o_.at(commander);
+  if (chief.agencyId != u.agencyId || a_.at(u.agencyId).service != Service::Police ||
+      chief.rank < PoliceRank::Captain || chief.rank <= u.rank ||
+      chief.state != UnitState::Available || chief.restricted() || cameraNeeded(chief) ||
+      !chief.distressId.empty() || u.restricted() || !canStandDown(u, now) ||
+      (!u.layoffs.empty() && u.layoffs.back().recalledAt > now))
+    return false;
+  for (const auto &d : u.discipline)
+    if (d.appeal == AppealStatus::Pending || d.resolvedAt > now)
+      return false;
+  standDown(u, now);
+  u.layoffs.push_back({commander, reason, now});
+  emit({SimulationEventKind::OfficerLaidOff, now, id, commander, "Staff reduction"});
+  return true;
+}
+
+bool Simulation::recallOfficer(const EntityId &id, const EntityId &commander, Tick now) {
+  if (!o_.contains(id) || !o_.contains(commander)) return false;
+  auto &u = o_.at(id);
+  const auto &chief = o_.at(commander);
+  if (!u.laidOff() || u.terminated || u.suspendedUntil || u.inCustody ||
+      u.layoffs.back().effectiveAt > now || chief.agencyId != u.agencyId ||
+      chief.rank < PoliceRank::Captain || chief.rank <= u.rank ||
+      chief.state != UnitState::Available || chief.restricted() ||
+      !chief.distressId.empty() || cameraNeeded(chief))
+    return false;
+  u.layoffs.back().recalledBy = commander;
+  u.layoffs.back().recalledAt = now;
+  restoreDuty(u);
+  emit({SimulationEventKind::OfficerRecalled, now, id, commander, "Staff recall"});
+  return true;
+}
+
 bool Simulation::canStandDown(const Officer &u, Tick now) const {
   if ((u.state != UnitState::Available && u.state != UnitState::OffDuty) ||
       !u.distressId.empty() || !u.pursuitIncident.empty() || u.response || u.recordingSince > now ||
@@ -83,7 +122,7 @@ Simulation::applyDiscipline(const EntityId &id, const EntityId &commander,
   auto &u = o_.at(r->officerId);
   if (!chief.canSupervise() || chief.state != UnitState::Available ||
       chief.agencyId != u.agencyId || !chief.distressId.empty() ||
-      chief.rank < u.rank || u.terminated || u.suspendedUntil ||
+      chief.rank < u.rank || u.terminated || u.suspendedUntil || u.laidOff() ||
       !canStandDown(u, now))
     return std::nullopt;
   unsigned prior = 0;
@@ -262,6 +301,20 @@ bool Simulation::validateDiscipline() const {
       return false;
   }
   for (const auto &[id, u] : o_) {
+    Tick lastRecall = 0;
+    for (const auto &entry : u.layoffs) {
+      if (entry.reason < LayoffReason::FundingCut || entry.reason > LayoffReason::ReducedWork ||
+          entry.effectiveAt < lastRecall || !o_.contains(entry.commander) ||
+          entry.commander == id || o_.at(entry.commander).agencyId != u.agencyId)
+        return false;
+      if (entry.recalledBy.empty()) {
+        if (&entry != &u.layoffs.back() || entry.recalledAt || u.terminated || u.suspendedUntil)
+          return false;
+      } else if (entry.recalledAt < entry.effectiveAt || !o_.contains(entry.recalledBy) ||
+                 entry.recalledBy == id || o_.at(entry.recalledBy).agencyId != u.agencyId)
+        return false;
+      lastRecall = entry.recalledAt;
+    }
     unsigned prior = 0;
     std::unordered_set<EntityId> seen;
     bool fired = false;

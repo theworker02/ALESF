@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added OfficerSim, embedded ozz 0.16 sampling, additive masking, two-bone and aim IK, offline VITS synthesis, open-mic routing and worker-side pre-rendering. Rebuild binary consumers for the new Speech layout and speak signature.
+
+- Snapshot v20 adds officer layoff history and observer-specific undercover suspicion. Rebuild C++ consumers and update custom serializers. The existing suspension, firing and appeal rules remain separate from staffing changes.
+- Added optional OfficerShift skill checks, the high-risk stop catalog and StopDirector, a two-segment IK solver, and playable shift and Windows offline speech examples. Apprehension updates now reject stale ticks.
+
 - Snapshot v19 adds Incident::visit. Rebuild clients and serialize the visit and its statement index. New interviews support scheduled locations, consent, privacy, stress and follow-up. Confidence calculations in recordWitness use the last account per witness. Corrected third-unit dispatch dialogue.
 
 - Snapshot v18 adds Incident::flights. Rebuild C++ clients and include the flight records in custom serializers. Added split foot pursuit, staffing checks, last sightings, chase outcomes and a vehicle_follow --runner example.

@@ -1,5 +1,9 @@
 # ALESF: CivicSentinel
 
+[Officer motion and offline speech](docs/MOTION_VOICE.md) covers the C++20 frame API, embedded ozz runtime, optional sherpa-onnx CPU provider, audio routing and integration test. Use the [authoring instructions](docs/BEHAVIOR_AUTHORING.md) for new catalog entries.
+
+Play an officer shift with `bin\officer_shift.exe` or use `--untimed`. See the [integration guide](docs/OFFICER_DUTY.md) for player checks, staffing changes, radio delivery, speech and arm IK. The [Domain 3 catalog](docs/HIGH_RISK_CATALOG.md) contains 25 high-risk vehicle stop behaviors with five reaction branches each.
+
 Run `bin\witness_visit.exe` for a [witness follow-up](docs/WITNESS_VISITS.md) that starts at a crash scene, continues at home and ends with a revised account at the station.
 
 Run `bin\vehicle_follow.exe --runner` to see [a split response](docs/CITY_CAMERAS.md#when-an-occupant-runs). One officer pursues a fleeing passenger while two remain at the vehicle and continue the exit sequence.

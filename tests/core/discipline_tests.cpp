@@ -45,6 +45,39 @@ void scene(Simulation &s, Tick now, const EntityId &caseId,
 }
 } // namespace
 int main() {
+  {
+    InMemoryPersistence store;
+    Simulation city(store);
+    setup(city);
+    assert(!city.layOffOfficer("subject","patrol",LayoffReason::FundingCut,1));
+    assert(city.startTrafficStop({"person","subject","van",{},false,1}));
+    assert(!city.layOffOfficer("subject","chief",LayoffReason::ReducedWork,2));
+    assert(city.endTrafficStop("person",3));
+    assert(city.layOffOfficer("subject","chief",LayoffReason::FundingCut,4));
+    assert(!city.recallOfficer("subject","chief",3));
+    assert(!city.setEmergencyLights("subject","unit",true,5));
+    assert(city.restore(city.snapshot(5)));
+    city.tick(100);
+    const auto &u=city.officers().at("subject");
+    assert(u.laidOff() && u.state==UnitState::OffDuty && !u.canSupervise());
+    assert(!u.terminated && u.discipline.empty());
+    city.setRouteCost([](const Officer &officer, const Incident &, Tick) -> std::optional<double> {
+      if (officer.id=="subject") return 1.;
+      return std::nullopt;
+    });
+    assert(city.reportIncident({"layoff-test", IncidentKind::Crime, {}, 2, 100}));
+    assert(city.dispatch(100).empty());
+    auto bad=city.snapshot(100);
+    for(auto &officer:bad.officers)
+      if(officer.id=="subject") officer.layoffs.back().commander="missing";
+    assert(!city.restore(bad));
+    assert(city.recallOfficer("subject","chief",101));
+    assert(!city.recallOfficer("subject","chief",102));
+    assert(city.restore(city.snapshot(102)));
+    assert(city.officers().at("subject").state==UnitState::Available);
+    assert(city.officers().at("subject").canSupervise());
+    assert(city.dispatch(103).front().officerId=="subject");
+  }
   InMemoryPersistence db;
   Simulation s(db);
   setup(s);
