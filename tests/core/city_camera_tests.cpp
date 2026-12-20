@@ -184,6 +184,18 @@ static void controlledStop() {
   assert(s.trackVehicle(id, {2, 0}, car, 4));
   assert(!s.signalHighRiskStop(id, StopRisk::VisibleWeapon, true, 4));
   auto following = s.snapshot(4);
+  assert(s.loseVehicle(id,"backup",.1,5));
+  assert(s.radioHistory().back().status==TransmissionStatus::Interfered);
+  assert(!s.trackVehicle(id,{2,0},car,6));
+  assert(s.restore(s.snapshot(6)));
+  assert(!s.reacquireVehicle(id,{2,0},car,"TQ",{"Aster","Vale","red"},7));
+  assert(!s.reacquireVehicle(id,{2,0},car,"wrong",desc,7));
+  assert(!s.trackVehicle(id,{2,0},car,7));
+  assert(s.reacquireVehicle(id,{2,0},car,"TQ",desc,8));
+  assert(s.loseVehicle(id,"backup",1,9));
+  assert(s.radioHistory().back().status==TransmissionStatus::Delivered);
+  assert(s.radioHistory().back().message.find("tick 8")!=std::string::npos);
+  assert(s.restore(following));
   assert(s.neglectCall("lead", 5));
   assert(!s.officers().at("backup").response);
   assert(s.restore(following));

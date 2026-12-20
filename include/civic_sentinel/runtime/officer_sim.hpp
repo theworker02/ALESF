@@ -18,6 +18,7 @@ struct Rig {
   Limb rightLeg{"RightUpLeg", "RightLeg", "RightFoot", {0, 0, 1}};
   Limb leftLeg{"LeftUpLeg", "LeftLeg", "LeftFoot", {0, 0, 1}};
   float beltThreshold = .55f;
+  bool rightIK=true, leftIK=true;
 };
 enum class LightPose { Off, Eye, Cross };
 struct WorldStimulus {
@@ -28,8 +29,10 @@ struct WorldStimulus {
   LightPose light{};
   float tension{}, bladeDegrees{}, additiveWeight{};
   bool transmitting{};
-  // Model-space targets keyed by the active routine behavior's Stack fields.
+  // Model-space targets keyed by the active behavior's Stack fields.
   std::map<std::string, Point, std::less<>> anchors;
+  std::optional<Tick> simulationTick;
+  bool rightOccupied{}, leftOccupied{}, listenerPresent{true};
 };
 struct OfficerAudioEvent {
   const float *pcm_samples;
@@ -46,10 +49,13 @@ struct OfficerFrameOutput {
   size_t bone_count;
   const OfficerAudioEvent *audio;
   State state;
+  bool stopLocalVoice{}, degradedGesture{};
 };
 class OfficerSim {
   struct Impl;
   std::unique_ptr<Impl> impl;
+  bool speakLayer(Layer, const Slots &, double, unsigned,
+                  const SpeechProvider &, bool);
 
 public:
   OfficerSim(StopDirector &, Rig);
@@ -59,6 +65,9 @@ public:
   void bindClip(std::string key, const std::string &path, bool additive);
   void set_stimulus(const WorldStimulus &);
   bool submitSpeech(Speech);
+  bool interruptWithRadio(Speech);
+  bool speakPedestrian(const Slots &, double stress, unsigned rate,
+                       const SpeechProvider &, bool openMic = false);
   bool speakRoutine(const Slots &, double stress, unsigned rate,
                     const SpeechProvider &, bool openMic = false);
   OfficerFrameOutput tick(float dt);

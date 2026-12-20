@@ -33,12 +33,27 @@ class StopDirector {
   std::optional<std::uint64_t> delivery_;
   std::optional<std::uint64_t> coverLineEnd_;
   std::uint64_t localReady_{}, radioReady_{}, clock_{};
-  std::array<State, 5> layers_{State::Done, State::LE_TRAFFIC_CLASSIFY_RISK,
+  std::array<State, 6> layers_{State::Done,
+                               State::LE_TRAFFIC_CLASSIFY_RISK,
                                State::LE_TRAFFIC_ACTIVATE_BWC,
-                               State::LE_TRAFFIC_FOLLOW_OBSERVED, State::Done};
+                               State::LE_TRAFFIC_FOLLOW_OBSERVED,
+                               State::Done,
+                               State::Done};
+  struct Contact {
+    EntityId person;
+    Tick at{}, deadline{};
+    std::string offense, danger;
+    bool checked{};
+    std::uint64_t generation{};
+    std::vector<EntityId> candidates{};
+    EntityId confirmed{};
+  } contact_;
+  bool knows(std::string_view prefix, std::string_view fact, Tick now) const;
   EntityId driver_, vehicle_;
   std::string grounds_;
   Tick routineTime_{}, started_{};
+  EntityId ticket_;
+  std::optional<ViolationSource> source_;
   bool holding_{}, opened_{};
   bool protective_{};
   bool assigned() const;
@@ -47,9 +62,21 @@ class StopDirector {
 public:
   StopDirector(Simulation &, EntityId incident, EntityId lead, Timing = {});
   State current(Layer) const;
+  bool beginPedestrian(EntityId person, Tick now);
+  bool resumePedestrian(Tick);
+  bool compareIdentities(std::vector<EntityId> candidates, Tick);
+  bool corroborateIdentity(const EntityId &candidate, bool independentlyVerified, Tick);
+  EntityId confirmedIdentity() const { return contact_.confirmed; }
+  bool advancePedestrian(std::string_view event, Tick now,
+                         std::string fact = {}, Tick deadline = 0);
+  bool pedestrianDetained() const;
+  Slots pedestrianSlots(Slots context) const;
   bool beginRoutine(const VehicleObservation &, Tick);
+  bool beginRoutine(const VehicleObservation &, ViolationSource, Tick);
+  bool reportPullOver(PullOver, Tick);
+  bool verifyDocuments(DocumentChecks, Tick);
   bool advanceRoutine(std::string_view guard, Tick now, EntityId caseId = {},
-                      Credits fine = 0);
+                      Credits fine = 0, std::optional<TicketTerms> terms = {});
   Slots routineSlots(Slots context) const;
   bool enter(State, Role);
   bool observe(Layer, std::string_view guard);

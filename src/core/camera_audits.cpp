@@ -57,26 +57,84 @@ void Simulation::releaseCamera(Officer &u, Tick now) {
   if (u.autoRecording && !cameraNeeded(u))
     stopBodyCamera(u.id, now, true);
 }
+bool Simulation::proposePursuit(PursuitContext ctx, Tick now) {
+  if (!o_.contains(ctx.officerId) || !i_.contains(ctx.incidentId)) return false;
+  auto &u = o_.at(ctx.officerId);
+  const auto &call = i_.at(ctx.incidentId);
+  const auto &agency = a_.at(u.agencyId);
+  if (!agency.policy.pursuitApprovalWindow || agency.service != Service::Police ||
+      call.follow || call.state == IncidentState::Resolved || now < call.reportedAt ||
+      now < call.revisedAt || !u.hasVehicle || u.restricted() || !u.distressId.empty() ||
+      !u.pursuitIncident.empty() || attendingCourt(u.id) ||
+      (u.state != UnitState::Available && u.state != UnitState::TrafficStop &&
+       !u.response) ||
+      (u.response && (u.response->incidentId != call.id || u.response->offerDeadline ||
+                      u.response->updatedAt > now)) ||
+      (u.proposal && (now <= u.proposal->proposedAt || now < u.proposal->reviewedAt)))
+    return false;
+  u.proposal = PursuitProposal{ctx, now, 0, call.revision};
+  emit({SimulationEventKind::PursuitRequested,now,call.id,u.id,"review required"});
+  return true;
+}
+
+bool Simulation::reviewPursuit(const EntityId &id, const EntityId &supervisor,
+                               Tick proposedAt, PursuitReview decision, Tick now) {
+  if (!o_.contains(id) || !o_.contains(supervisor) || id == supervisor ||
+      decision < PursuitReview::Approved || decision > PursuitReview::Denied)
+    return false;
+  auto &u = o_.at(id);
+  const auto &lead = o_.at(supervisor);
+  if (!u.proposal || u.proposal->proposedAt != proposedAt || now < proposedAt ||
+      now < u.proposal->reviewedAt || u.restricted() || !lead.canSupervise() ||
+      lead.agencyId != u.agencyId || lead.rank <= u.rank || attendingCourt(supervisor) ||
+      lead.state != UnitState::Available || !lead.distressId.empty() ||
+      !lead.pursuitIncident.empty() ||
+      now-proposedAt >= a_.at(u.agencyId).policy.pursuitApprovalWindow)
+    return false;
+  auto &p = *u.proposal;
+  const auto &call = i_.at(p.context.incidentId);
+  if ((p.decision != PursuitReview::Pending && p.decision != PursuitReview::Deferred) ||
+      call.revision != p.revision || call.state == IncidentState::Resolved)
+    return false;
+  p.decision = decision;
+  p.reviewer = supervisor;
+  p.reviewedAt = now;
+  emit({SimulationEventKind::PursuitReviewed,now,call.id,id,supervisor});
+  return true;
+}
+
 std::optional<PursuitDecision>
 Simulation::beginPursuit(const PursuitContext &ctx, Tick now) {
   if (!i_.contains(ctx.incidentId) || !o_.contains(ctx.officerId))
     return std::nullopt;
   auto &u = o_.at(ctx.officerId);
   const auto &call = i_.at(ctx.incidentId);
+  const auto window = a_.at(u.agencyId).policy.pursuitApprovalWindow;
+  if (window && !call.follow) {
+    const auto &p = u.proposal;
+    if (!p || p->context != ctx || p->decision != PursuitReview::Approved ||
+        p->revision != call.revision || now < p->reviewedAt ||
+        now-p->proposedAt >= window || !o_.at(p->reviewer).canSupervise())
+      return std::nullopt;
+  }
   if (call.follow && std::none_of(call.flights.begin(), call.flights.end(), [&](const auto &f) {
         return f.state == FlightState::Pursuing && f.pursuer == u.id;
       }))
     return std::nullopt;
   if (call.state == IncidentState::Resolved || call.reportedAt > now ||
-      !u.pursuitIncident.empty() ||
+      !u.pursuitIncident.empty() || attendingCourt(u.id) ||
+      (u.response && u.response->offerDeadline) ||
       a_.at(u.agencyId).service != Service::Police ||
       (u.state != UnitState::Available && u.state != UnitState::TrafficStop &&
        !u.response) ||
       (u.response && (u.response->incidentId != ctx.incidentId ||
                       u.response->updatedAt > now)))
     return std::nullopt;
+  pauseBeat(u);
+  u.proposal.reset();
   u.pursuitIncident = call.id;
   u.pursuitStarted = now;
+  ++u.pursuitGeneration;
   u.activity = DutyActivity::Patrol;
   u.resumePatrolAt = 0;
   ensureCamera(u, now);
@@ -95,6 +153,7 @@ bool Simulation::endPursuit(const EntityId &id, Tick now) {
   u.pursuitIncident.clear();
   u.pursuitStarted = 0;
   releaseCamera(u, now);
+  emit({SimulationEventKind::PursuitEnded, now, call.id, id, "stand down"});
   return true;
 }
 

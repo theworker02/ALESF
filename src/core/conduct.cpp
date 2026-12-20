@@ -74,10 +74,13 @@ bool Simulation::beginReviewedCustody(std::string_view id,
                                       const ConductReport &r) {
   // Evaluate the submitted facts atomically instead of accepting a cached
   // disposition from a UI, previous incident or restored save.
-  if (c_.contains(r.subjectId) ||
-      reviewConduct(id, r) != Disposition::CustodyEligible)
+  if (auto prior = c_.find(r.subjectId); prior != c_.end() &&
+      (prior->second.state != CustodyState::Released || prior->second.incidentId == id ||
+       prior->second.updatedAt > r.at))
     return false;
-  return beginCustody(
+  if (reviewConduct(id, r) != Disposition::CustodyEligible)
+    return false;
+  return importCustody(
       {r.subjectId, r.officerId, std::string(id), CustodyState::Contact, r.at});
 }
 } // namespace civic_sentinel

@@ -6,6 +6,8 @@ bool Simulation::endApprehension(const EntityId &id, Tick now) {
       it->second.state == ApprehensionState::Resolved)
     return false;
   it->second.state = ApprehensionState::Resolved;
+  it->second.activeAttack = false;
+  it->second.immediateDanger = false;
   it->second.updatedAt = now;
   releaseCamera(o_.at(it->second.officerId),now);
   emit({SimulationEventKind::ApprehensionUpdated, now, id, it->second.subjectId,

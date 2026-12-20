@@ -60,7 +60,7 @@ bool Simulation::suspendForPattern(const EntityId &id, const EntityId &actor,
 bool Simulation::recordTrafficAction(const EntityId &id, const EntityId &driver,
                                      const EntityId &actor,
                                      TrafficAction action, std::string grounds,
-                                     Tick now, Credits fine) {
+                                     Tick now, Credits fine, std::optional<TicketTerms> terms) {
   auto it = t_.find(driver);
   if (!documented(id) || !documented(grounds) || trafficCases_.contains(id) ||
       it == t_.end() || it->second.ended || it->second.updatedAt > now ||
@@ -78,9 +78,19 @@ bool Simulation::recordTrafficAction(const EntityId &id, const EntityId &driver,
   c.driverId = driver;
   c.officerId = actor;
   c.action = action;
+  c.awaitingDelivery = action == TrafficAction::Citation &&
+                       a_.at(unit.agencyId).policy.confirmTicketDelivery;
   c.grounds = std::move(grounds);
   c.issuedAt = now;
   c.fine = fine;
+  if (terms) {
+    auto& docket=c.court.emplace();
+    docket.terms=*terms;
+    docket.updatedAt=now;
+    if(terms->mandatory)
+      docket.hearings.push_back({now,terms->dueAt,false,0,0,"Appearance required"});
+    if(!validateCourt(c))return false;
+  }
   if (action == TrafficAction::Arrest) {
     auto held = c_.find(driver);
     if (held == c_.end())
@@ -110,6 +120,10 @@ bool Simulation::recordTrafficAction(const EntityId &id, const EntityId &driver,
             ? SimulationEventKind::CitationIssued
             : SimulationEventKind::TrafficArrestRecorded,
         now, id, driver, actor});
+  if (trafficCases_.at(id).awaitingDelivery)
+    emit({SimulationEventKind::TicketAwaitingDelivery,now,id,driver,actor});
+  else if(terms&&terms->mandatory)
+    emit({SimulationEventKind::CourtSummonsServed,now,id,driver,terms->venue});
   return true;
 }
 
@@ -123,6 +137,7 @@ bool Simulation::reopenTrafficCase(const EntityId &pattern,
     return false;
   auto &c = trafficCases_.at(id);
   if (c.state != TrafficCaseState::Recorded || c.driverId == actor ||
+      (c.court&&c.court->updatedAt>now) ||
       (!c.payments.empty() && c.payments.back().at > now))
     return false;
   const auto *item = linkedReview(*p, history_, c);
@@ -172,6 +187,7 @@ bool Simulation::resolveTrafficCase(const EntityId &id, const EntityId &actor,
     if (record.state != CustodyState::Released) {
       record.state = CustodyState::Released;
       record.updatedAt = now;
+      reconcileRelease(record,now);
       release = true;
     }
   }
@@ -187,6 +203,12 @@ bool Simulation::resolveTrafficCase(const EntityId &id, const EntityId &actor,
     emit({SimulationEventKind::CustodyChanged, now, c.driverId, c.officerId,
           "Traffic arrest invalidated"});
   }
+  notifyTrafficDecision(c,now);
+  return true;
+}
+void Simulation::notifyTrafficDecision(const TrafficCase& c, Tick now){
+  const auto id=c.id;
+  const bool dismiss=c.state==TrafficCaseState::Dismissed;
   const auto event = !dismiss ? SimulationEventKind::TrafficCaseUpheld
                      : c.action == TrafficAction::Citation
                          ? SimulationEventKind::CitationDismissed
@@ -198,7 +220,6 @@ bool Simulation::resolveTrafficCase(const EntityId &id, const EntityId &actor,
     emit({SimulationEventKind::RecordCleared, now, id, c.driverId, {}});
     emit({SimulationEventKind::DismissalNotified, now, id, c.driverId, c.ruling});
   }
-  return true;
 }
 
 bool Simulation::validateRemedies() const {
@@ -231,6 +252,7 @@ bool Simulation::validateRemedies() const {
         return false;
     }
   for (const auto &[id, c] : trafficCases_) {
+    if(!validateCourt(c))return false;
     if (!documented(id) || c.id != id || !documented(c.grounds) ||
         !o_.contains(c.officerId) || c.investigationId != "traffic/" + id ||
         !v_.contains(c.investigationId) ||
@@ -260,6 +282,7 @@ bool Simulation::validateRemedies() const {
     } else if (c.action != TrafficAction::Citation ||
                !c.custodyIncident.empty() || c.archivedCustody)
       return false;
+    if(c.court&&c.court->dismissed)continue; // Court rulings have no IA pattern.
     if (c.state == TrafficCaseState::Recorded) {
       if (!c.patternId.empty() || !c.investigatorId.empty() || c.reopenedAt ||
           !c.reviewReason.empty())

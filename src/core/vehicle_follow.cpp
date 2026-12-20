@@ -48,13 +48,55 @@ Incident *Simulation::activeFollow(const EntityId &id, Tick now,
   return !needCover || (call.coverRequested && ready) ? &call : nullptr;
 }
 
+bool Simulation::loseVehicle(const EntityId &id, const EntityId &recipient,
+                             double quality, Tick now) {
+  auto *call = activeFollow(id,now,false);
+  if (!call || !std::isfinite(quality) || !o_.contains(recipient)) return false;
+  auto &f = *call->follow;
+  if (f.lostAt || f.phase != FollowPhase::Following || f.lead == recipient ||
+      o_.at(f.lead).agencyId != o_.at(recipient).agencyId) return false;
+  f.lostAt = now;
+  auto message = "Lost sight. Last observed at " + std::to_string(call->position.x) +
+                 ", " + std::to_string(call->position.y) + " tick " + std::to_string(f.updatedAt);
+  RadioTransmission report{.id = "lost/"+id+"/"+std::to_string(now),
+      .senderId=f.lead, .recipientId=recipient, .channel=RadioChannel::Patrol,
+      .priority=TransmissionPriority::Priority, .message=message, .signalQuality=quality,
+      .sentAt=now};
+  // Failure to deliver does not restore visual contact or create evidence.
+  transmitRadio(std::move(report));
+  emit({SimulationEventKind::ContactLost,now,id,f.lead,f.vehicle});
+  return true;
+}
+
+bool Simulation::reacquireVehicle(const EntityId &id, Position officer,
+                                  const VehicleObservation &obs, const EntityId &plate,
+                                  const VehicleDescription &description, Tick now) {
+  auto *call = activeFollow(id,now,false);
+  if (!call) return false;
+  auto &f = *call->follow;
+  if (!f.lostAt || now <= *f.lostAt || !obs.plateVisible || plate != f.plate ||
+      std::none_of(cameras_.watches.begin(),cameras_.watches.end(),[&](const auto &watch) {
+        return watch.stolen && watch.plate == plate && watch.investigationId == f.investigation &&
+               watch.issuedAt <= now && watch.expiresAt == f.expiresAt &&
+               watch.stolen->description == description;
+      })) return false;
+  auto lost = f.lostAt;
+  f.lostAt.reset();
+  if (!trackVehicle(id,officer,obs,now)) {
+    f.lostAt = lost;
+    return false;
+  }
+  emit({SimulationEventKind::ContactRestored,now,id,f.lead,f.vehicle});
+  return true;
+}
+
 bool Simulation::trackVehicle(const EntityId &id, Position officer,
                               const VehicleObservation &obs, Tick now) {
   auto call = activeFollow(id, now, false);
   if (!call)
     return false;
   auto &f = *call->follow;
-  if (f.phase > FollowPhase::Signaled || obs.vehicleId != f.vehicle ||
+  if (f.lostAt || f.phase > FollowPhase::Signaled || obs.vehicleId != f.vehicle ||
       obs.driverId != f.driver || !(distance(officer, obs.position) <= f.range))
     return false;
   auto &lead = o_.at(f.lead);
@@ -78,7 +120,7 @@ bool Simulation::signalHighRiskStop(const EntityId &id, StopRisk risk,
   if (!call || !safe || !validRisk(risk))
     return false;
   auto &f = *call->follow;
-  if (f.phase != FollowPhase::Following || f.updatedAt != now)
+  if (f.lostAt || f.phase != FollowPhase::Following || f.updatedAt != now)
     return false;
   TrafficStop stop{f.driver, f.lead, f.vehicle, DocumentStatus::NotRequested,
                    false,    now};
@@ -150,8 +192,12 @@ bool Simulation::reportOccupantExited(const EntityId &id,
   if (h.updatedAt > now || h.immediateDanger ||
       h.state == ApprehensionState::Resolved)
     return false;
-  if (h.state != ApprehensionState::ControlledExit)
+  if (h.state != ApprehensionState::ControlledExit &&
+      h.state != ApprehensionState::Restraint)
     updateApprehension(f.encounter, ComplianceSignal::Surrendering, false, now);
+  if (h.state != ApprehensionState::Restraint &&
+      !confirmApprehensionExit(f.encounter, now))
+    return false;
   f.phase = FollowPhase::Exited;
   f.updatedAt = now;
   return true;

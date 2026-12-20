@@ -31,7 +31,12 @@ int main() {
   assert(!s.trafficStops().at("driver").ended);
   assert(s.setStopSafeToRelease("driver", true, 8));
   assert(s.dispatch(8).size() == 1);
+  assert(!s.closeDeferredReport("a","shop","driver",8,"released",8));
   assert(s.confirmFalseAlarm("shop", 9));
+  assert(s.restore(s.snapshot(9)));
+  assert(s.closeDeferredReport("a","shop","driver",8,"released",9));
+  assert(!s.closeDeferredReport("a","shop","driver",8,"repeat",9));
+  assert(s.trafficStops().at("driver").ended);
 
   assert(s.addOfficer({"b", "pd", "B", {2, 2}}));
   assert(s.addOfficer({"busy", "pd", "Busy", {5, 5}}));

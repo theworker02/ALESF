@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## v1.0.0 SDK refresh · snapshot v24
+
+- The [behavior tracker](docs/OFFICER_BEHAVIOR_AUDIT.csv) now covers all 112 audited SDK paths. The Windows release includes motion-enabled and core-only builds. Use the commit-specific source ZIP for this refresh.
+
+- Snapshot v24 adds scene work, investigation follow-up, case proceedings, opt-in custody procedures, movement generations, drafts, memory checkpoints and event cursors. Rebuild all consumers and [update storage and adapters](docs/OFFICER_CONTINUITY.md). The runtime also supports radio interruption and optional arm IK.
+
+- Snapshot v23 connects patrol readiness, dispatch relief, roadside assessment, ticket delivery, pedestrian reservations, mediation, welfare checks, searches and witness communication support. Rebuild consumers and update custom stores using the [integration notes](docs/PATROL_AND_RESPONSE.md).
+
+- Fixed repeated surrender progression and stale action completions. Multistep callbacks must echo the full execution request. Live custody now starts at contact. Trusted hosts can import existing custody stages.
+- Snapshot v22 adds dispatch receipt and ETA, explicit medical handoff, exhibit transfers, released custody history and pursuit and threat generations. Rebuild all clients and see the [migration notes](docs/OFFICER_BEHAVIOR_PROGRESS.md).
+
+- Snapshot v21 adds optional traffic court records, payable citation deadlines, required appearances, officer summonses, continuances, hearing testimony and rulings. Rebuild clients and update custom snapshot stores.
+
+- Added a Pab contact pose and three CMU-derived conversation clips, a Godot matrix replay viewer, a capture executable and a body-camera report timing regression.
+
+- Added 25 pedestrian encounter states, independent stop and safety checks, officer-specific closure memory, named IK targets and 17 voiced states. Rebuild clients and store EncounterMemory.closedPedestrianGrounds in custom persistence adapters.
 
 - Added 25 routine stop states, deferred document requests, interactive document review, citation recording, named model-space targets and offline speech integration. Rebuild SDK clients for the updated StopDirector and WorldStimulus layouts.
 

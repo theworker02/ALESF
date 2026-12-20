@@ -65,6 +65,35 @@ Simulation::Playback Simulation::playbackFor(const EntityId &id,
   return {};
 }
 
+bool Simulation::requestPreservation(const EntityId &id,const EntityId &recording,Tick now) {
+  if (recording.size()>512 || recording.find_first_not_of(" \t\r\n")==recording.npos) return false;
+  for (auto n:pendingReviews_) {
+    auto &r=referrals_[n];
+    if (id.empty() || r.caseId!=id || now<r.updatedAt) continue;
+    for (const auto &h:r.holds) if(h.recording==recording)return false;
+    auto *clip=getClip(&r,recording);
+    if(clip && (clip->frameCount||clip->reviewedAt)) return false;
+    r.holds.push_back({recording,{},now});
+    r.updatedAt=now;
+    emit({SimulationEventKind::HoldRequested,now,id,recording,"request retention"});
+    return true;
+  }
+  return false;
+}
+bool Simulation::unavailableFootage(const EntityId &id,const EntityId &recording,EntityId reason,Tick now) {
+  if (reason.size()>1024 || reason.find_first_not_of(" \t\r\n")==reason.npos) return false;
+  for(auto n:pendingReviews_) {
+    auto &r=referrals_[n];
+    if(r.caseId!=id || now<r.updatedAt)continue;
+    for(auto &h:r.holds)if(h.recording==recording && !h.retained && h.unavailableReason.empty()){
+      h.unavailableReason=std::move(reason);
+      r.updatedAt=h.answered=now;
+      emit({SimulationEventKind::HoldUnavailable,now,id,recording,"unavailable"});
+      return true;
+    }
+  }
+  return false;
+}
 bool Simulation::attachFootage(const EntityId &id, VideoSource source,
                                EntityId recording, EntityId owner,
                                std::size_t frames, Tick now) {
@@ -111,6 +140,8 @@ bool Simulation::attachFootage(const EntityId &id, VideoSource source,
     auto &r = referrals_[n];
     if (r.caseId != id || r.updatedAt > now)
       continue;
+    for (const auto &h:r.holds)
+      if (h.recording==recording && !h.unavailableReason.empty()) return false;
     Tick start = r.at;
     if (source == VideoSource::Body) {
       auto it = std::find_if(
@@ -134,6 +165,10 @@ bool Simulation::attachFootage(const EntityId &id, VideoSource source,
     c->frameCount = frames;
     c->source = source;
     c->requiresPlayback = true;
+    for (auto &h:r.holds) if (h.recording==recording) {
+      h.retained=true;
+      h.answered=now;
+    }
     r.updatedAt = now;
     emit({SimulationEventKind::FootagePreserved, now, recording, owner, id});
     return true;
@@ -231,6 +266,8 @@ bool Simulation::finishInquiry(const EntityId &id, const EntityId &actor,
   if (corroborated && r->stopSource &&
       r->clips.front().finding == VideoFinding::Unavailable)
     return false;
+  for (const auto &h:r->holds)
+    if (!h.retained && h.unavailableReason.empty()) return false;
   for (const auto &c : r->clips)
     if (!c.reviewedAt)
       return false;
@@ -271,6 +308,17 @@ bool Simulation::validateMedia() const {
                                         id) != call.assignedOfficerIds.end())
         return false;
   for (const auto &r : referrals_) {
+    std::unordered_set<EntityId> requested;
+    for(const auto &h:r.holds){
+      if(h.recording.empty() || !requested.insert(h.recording).second ||
+         h.requested<r.at || h.requested>r.updatedAt ||
+         (h.retained && !h.unavailableReason.empty()) ||
+         ((h.retained || !h.unavailableReason.empty()) ?
+           (h.answered<h.requested || h.answered>r.updatedAt) : h.answered!=0)) return false;
+      if(h.retained && std::none_of(r.clips.begin(),r.clips.end(),[&](const auto &clip){
+        return clip.recordingId==h.recording && clip.frameCount;
+      })) return false;
+    }
     if ((!r.incidentId.empty() && !i_.contains(r.incidentId)) ||
         (r.recordSupports &&
          (r.record.empty() || (r.reason != Misconduct::FalseReport &&

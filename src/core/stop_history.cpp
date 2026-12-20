@@ -86,6 +86,7 @@ void Simulation::archiveStop(const TrafficStop &s) {
   a.endedAt = s.updatedAt;
   a.statedReason = s.statedReason;
   a.documents = s.documents;
+  a.roadside = s.roadside;
   a.trafficCaseIds = s.trafficCaseIds;
   if (s.review) {
     a.driver = s.review->driver;

@@ -1,0 +1,6 @@
+.godot/
+*.import
+*.uid
+field.bin
+field-preview.png
+pose-*.png

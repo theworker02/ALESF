@@ -11,6 +11,7 @@ constexpr Behavior row(State self, std::string_view id, std::string_view name,
   bool question = text.ends_with('?');
   auto source =
       section == "R" ? "https://www.law.cornell.edu/supremecourt/text/13-9972"
+      : self==State::LE_ROUTINE_SUMMONS ? "https://www.sutter.courts.ca.gov/divisions/traffic/contest-citation"
       : section == "P"
           ? "https://www.princegeorgescountymd.gov/boards-commissions/"
             "police-accountability-board/routine-traffic-stop-handbook"
@@ -223,6 +224,7 @@ inline constexpr std::array<Behavior, 25> routineCatalog{{
         "outcome",
         {{{"Warn", State::LE_ROUTINE_WARNING},
           {"Cite", State::LE_ROUTINE_CITATION},
+          {"Summon",State::LE_ROUTINE_SUMMONS},
           {"Clear", State::LE_ROUTINE_RETURN}}},
         ""),
     routine_detail::row(State::LE_ROUTINE_WARNING, "LE_ROUTINE_WARNING",
@@ -261,3 +263,10 @@ inline constexpr std::array<Behavior, 25> routineCatalog{{
         {{{"Reentered", State::Done}}},
         "You're free to go. Please wait for a safe gap."),
 }};
+inline constexpr auto summonsBehavior=routine_detail::row(
+ State::LE_ROUTINE_SUMMONS,"LE_ROUTINE_SUMMONS","Serve a court appearance notice",
+ "Mandatory appearance recorded","Sutter court citation options (game dialogue)",
+ {"Interview","Add_PointForm","PointForm","NONE","DOCUMENT"},
+ "Show the date and venue at the window","Pause for questions before returning documents",
+ {{{"Explained",State::LE_ROUTINE_RETURN}}},
+ "This summons is for {reason}. You must appear at {venue}. Your court date is printed here.");

@@ -49,12 +49,23 @@ int main() {
   assert(s.updateApprehension("app", ComplianceSignal::Surrendering, false, 5)
              ->state == ResponseState::VerbalDirection);
   assert(s.updateApprehension("app", ComplianceSignal::Surrendering, false, 6)
+             ->state == ResponseState::VerbalDirection);
+  assert(!s.confirmApprehensionExit("app",5));
+  assert(s.confirmApprehensionExit("app",6));
+  assert(!s.confirmApprehensionExit("app",6));
+  assert(s.updateApprehension("app", ComplianceSignal::Surrendering, false, 6)
+             ->state == ResponseState::PhysicalRestraint);
+  assert(s.updateApprehension("app", ComplianceSignal::Surrendering, false, 6)
              ->state == ResponseState::PhysicalRestraint);
   assert(!s.updateApprehension("app", ComplianceSignal::Resisting, true, 7)
               ->defensiveFireAuthorized);
   assert(s.updateApprehension("app", ComplianceSignal::ImmediateThreat,
                               EncounterThreat{.officerAttacked = true}, 8)
              ->defensiveFireAuthorized);
+  assert(!s.updateApprehension("app", ComplianceSignal::Stationary, false, 9)
+              ->defensiveFireAuthorized);
+  assert(!s.updateApprehension("app", ComplianceSignal::ImmediateThreat,
+                               EncounterThreat{true,false,8},10));
   const auto ordinaryPursuit =
       s.planPursuit({"x", "a", false, false, false, true, 0});
   assert(!ordinaryPursuit.spikeStripAuthorized);
@@ -99,7 +110,10 @@ int main() {
   assert(!s.requestSupervisor("driver", 6));
   assert(s.endTrafficStop("driver", 6));
   assert(s.officers().at("relief").state == UnitState::Available);
-  assert(s.beginCustody({"suspect", "a", "x"}));
+  assert(!s.beginCustody({"suspect", "a", "x", CustodyState::Booked}));
+  assert(!s.beginCustody({"suspect", "e", "x"}));
+  assert(!s.beginCustody({"suspect", "a", "x"}));
+  assert(s.beginCustody({"suspect", "a", "x",CustodyState::Contact,4}));
   assert(s.transitionCustody("suspect", CustodyState::Negotiating, 5));
   assert(s.transitionCustody("suspect", CustodyState::Surrendered, 6));
   assert(s.transitionCustody("suspect", CustodyState::Detained, 7));

@@ -14,12 +14,16 @@ Simulation::updateTravel(const TravelUpdate &u) {
   auto &unit = found->second;
   auto &route = unit.response;
   const bool down = u.event == TravelEvent::OfficerDown;
-  if (!route || route->incidentId != u.incidentId || u.at < route->updatedAt ||
+  if (!down && u.generation && *u.generation!=unit.movementGeneration)return std::nullopt;
+  if (route && route->replans && u.event==TravelEvent::Arrived && !u.generation)return std::nullopt;
+  if (!route || (route->offerDeadline && !down) ||
+      route->incidentId != u.incidentId || u.at < route->updatedAt ||
       u.at < route->check.since ||
       (!down && route->phase == ResponsePhase::OnScene))
     return std::nullopt;
 
   auto &original = i_.at(u.incidentId);
+  if (down && original.work && original.work->updated > u.at) return std::nullopt;
   if (original.follow)
     for (const auto &other : original.assignedOfficerIds)
       if (o_.at(other).response->updatedAt > u.at)
@@ -40,6 +44,7 @@ Simulation::updateTravel(const TravelUpdate &u) {
       return std::nullopt;
     unit.position = u.position;
     route->phase = ResponsePhase::Delayed;
+    route->eta.reset();
     route->updatedAt = u.at;
     route->blockedUntil = until;
     emit({SimulationEventKind::ResponseDelayed, u.at, original.id, unit.id,
@@ -48,6 +53,8 @@ Simulation::updateTravel(const TravelUpdate &u) {
     return std::vector<DispatchAssignment>{};
   }
   case TravelEvent::Arrived:
+    if (route->locationVersion!=original.locationVersion ||
+        (original.locationVersion && distance(u.position,original.position)>5))return std::nullopt;
     if (original.visit && distance(u.position, original.position) > 5)
       return std::nullopt;
     if (original.follow && distance(u.position, original.position) > original.follow->range)
@@ -56,6 +63,7 @@ Simulation::updateTravel(const TravelUpdate &u) {
       return std::nullopt;
     unit.position = u.position;
     route->phase = ResponsePhase::OnScene;
+    route->eta.reset();
     route->updatedAt = u.at;
     if (original.safety.interval &&
         a_.at(unit.agencyId).service == Service::Police)
@@ -115,6 +123,7 @@ Simulation::updateTravel(const TravelUpdate &u) {
   }
   unit.position = u.position;
   unit.state = UnitState::OutOfService;
+  if (down) interruptWork(original,unit.id,u.at);
   if (!unit.pursuitIncident.empty())endPursuit(unit.id,u.at);
   for (auto &[_, stop] : t_)
     if (!stop.ended && stop.officerId == unit.id)
@@ -122,6 +131,13 @@ Simulation::updateTravel(const TravelUpdate &u) {
   unit.awaitingRecovery = u.recoveryId;
   route.reset();
   std::erase(original.assignedOfficerIds, unit.id);
+  if (original.acceptedLead == unit.id) original.acceptedLead.clear();
+  if (original.reliefFor == unit.id) {
+    original.reliefFor.clear();
+    original.reliefBrief.clear();
+    original.reliefAgency.clear();
+    original.reliefAt = 0;
+  }
   if (original.assignedOfficerIds.empty())
     original.state = IncidentState::Reported;
   if (original.follow && original.follow->lead == unit.id)
@@ -152,6 +168,16 @@ bool Simulation::resolveIncident(std::string_view id, Tick now) {
   if (it == i_.end() || it->second.state != IncidentState::Active)
     return false;
   auto &call = it->second;
+  if (now<call.locationAt || !communityReady(call,now) || !workReady(call,now)) return false;
+  if (!call.reliefFor.empty() || now < call.revisedAt) return false;
+  if (call.road && (call.road->updatedAt > now || !call.road->closedLane.empty() ||
+      std::any_of(call.road->parties.begin(),call.road->parties.end(),
+                  [](const auto &p) { return p.towing == TowChoice::Pending; })))
+    return false;
+  bool specialistPresent = call.specialist.empty();
+  if (!call.careRequestedBy.empty() &&
+      (call.careAcceptedBy.empty() || now < call.careUpdatedAt))
+    return false;
   if (call.visit && call.visit->outcome == VisitOutcome::Pending)
     return false;
   for (const auto &flight : call.flights)
@@ -161,7 +187,7 @@ bool Simulation::resolveIncident(std::string_view id, Tick now) {
                       call.follow->updatedAt > now))
     return false;
   for (const auto &[_, record] : c_)
-    if (record.incidentId == id && !record.warrantId.empty() &&
+    if (record.incidentId == id && (record.procedure || !record.warrantId.empty()) &&
         record.state != CustodyState::Released && record.state != CustodyState::Booked)
       return false;
   if (!call.reviews.empty() && call.reviews.back().report.at > now)
@@ -179,6 +205,8 @@ bool Simulation::resolveIncident(std::string_view id, Tick now) {
     switch (a_.at(unit.agencyId).service) {
     case Service::Police:
       ++police;
+      specialistPresent |= std::find(unit.qualifications.begin(), unit.qualifications.end(),
+                                     call.specialist) != unit.qualifications.end();
       supervisor |= unit.canSupervise();
       break;
     case Service::Fire:
@@ -196,7 +224,7 @@ bool Simulation::resolveIncident(std::string_view id, Tick now) {
     return false;
   const unsigned required =
       (call.safety.requirePair || call.coverRequested) ? 2 : 1;
-  if ((call.requiresPolice && police < required) || !(fire && medical && tow))
+  if (!specialistPresent || (call.requiresPolice && police < required) || !(fire && medical && tow))
     return false;
   for (const auto &unitId : call.assignedOfficerIds) {
     auto &unit = o_.at(unitId);
@@ -213,6 +241,11 @@ bool Simulation::resolveIncident(std::string_view id, Tick now) {
   call.waitingForCover = false;
   call.state = IncidentState::Resolved;
   call.resolvedAt = now;
+  for(auto &[_,linked]:i_)if(linked.duplicateOf==call.id){
+    linked.state=IncidentState::Resolved;
+    linked.resolvedAt=now;
+    emit({SimulationEventKind::IncidentResolved,now,linked.id,call.id,"linked response"});
+  }
   clearSignal(call, now);
   emit({SimulationEventKind::IncidentResolved,
         now,

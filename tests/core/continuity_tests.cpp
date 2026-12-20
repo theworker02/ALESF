@@ -1,0 +1,103 @@
+#include "civic_sentinel/simulation.hpp"
+#include <cassert>
+using namespace civic_sentinel;
+
+int main() {
+  InMemoryPersistence memory;
+  Simulation s(memory);
+  auto legacy = s.snapshot(0);
+  legacy.version = 21;
+  assert(s.restore(legacy));
+  std::vector<SimulationEventKind> events;
+  s.subscribe([&](const auto &event) { events.push_back(event.kind); });
+  Agency pd{"pd","City",Service::Police,{{0,0},{50,50}}};
+  pd.policy.requireReviewedCustody = true;
+  assert(s.addAgency(pd));
+  assert(s.addAgency({"ems","Medical",Service::Medical,{{0,0},{50,50}}}));
+  assert(s.addOfficer({"a","pd","First",{1,1}}));
+  assert(s.addOfficer({"b","pd","Replacement",{2,2}}));
+  assert(s.addOfficer({"m","ems","Medic",{1,1}}));
+  assert(s.addOfficer({"n","ems","Relief",{4,4}}));
+  Incident call{"store",IncidentKind::Disturbance,{1,1}};
+  call.acknowledgmentWindow = 4;
+  assert(s.reportIncident(call));
+  auto first = s.dispatch(1).at(0);
+  assert(events.back() == SimulationEventKind::AssignmentOffered);
+  auto invalid = s.snapshot(1);
+  for (auto &unit : invalid.officers)
+    if (unit.response) unit.response->offerDeadline = 2;
+  assert(!s.restore(invalid));
+  assert(first.officerId == "a" && first.offerDeadline == 5);
+  assert(!s.updateTravel({"store","a",TravelEvent::Arrived,{1,1},2}));
+  assert(!s.acknowledgeAssignment("store","a",4,2));
+  assert(s.restore(s.snapshot(3)));
+  assert(!s.acknowledgeAssignment("store","a",5,5));
+  auto next = s.dispatch(5).at(0);
+  assert(next.officerId == "b" && next.offerDeadline == 9);
+  assert(!s.acknowledgeAssignment("store","a",5,6));
+  assert(s.acknowledgeAssignment("store","b",9,6));
+  assert(!s.acknowledgeAssignment("store","b",9,6));
+  assert(s.updateEta("store","b",9,6));
+  assert(s.updateTravel({"store","b",TravelEvent::RoadClosure,{2,2},7,2}));
+  assert(!s.officers().at("b").response->eta);
+  assert(!s.updateEta("store","b",8,7));
+  assert(s.updateEta("store","b",10,8));
+  assert(s.restore(s.snapshot(8)));
+  assert(s.updateTravel({"store","b",TravelEvent::Arrived,{1,1},10}));
+  assert(!s.beginCustody({"guest","b","store",CustodyState::Contact,10}));
+  assert(s.beginReviewedCustody("store",{"b","guest",11,Conduct::Assault,
+                                          KnowledgeSource::DirectObservation,1,true}));
+  assert(s.requestCare("store","b",12));
+  assert(!s.requestCare("store","b",12));
+  assert(s.dispatch(12).at(0).officerId == "m");
+  assert(s.acknowledgeAssignment("store","m",16,13));
+  assert(!s.acceptCare("store","m",13));
+  assert(s.updateTravel({"store","m",TravelEvent::Breakdown,{1,1},14,0,"tow"}));
+  assert(s.restore(s.snapshot(14)));
+  assert(s.acknowledgeAssignment("store","n",18,15));
+  assert(s.updateTravel({"store","n",TravelEvent::Arrived,{1,1},16}));
+  assert(!s.resolveIncident("store",16));
+  assert(!s.acceptCare("store","b",16));
+  assert(s.acceptCare("store","n",17));
+  assert(events.back() == SimulationEventKind::CareAccepted);
+  assert(!s.acceptCare("store","n",17));
+  assert(s.transitionCustody("guest",CustodyState::Released,17));
+  assert(s.resolveIncident("store",18));
+  assert(s.restore(s.snapshot(18)));
+
+  assert(s.openInvestigation({"case","pd","Theft"}));
+  assert(s.addOfficer({"c","pd","Investigator",{40,40}}));
+  assert(!s.collectExhibit("case",{"bag","m","store",19}));
+  assert(s.collectExhibit("case",{"bag","a","store",19}));
+  assert(!s.collectExhibit("case",{"bag","b","elsewhere",20}));
+  assert(s.offerExhibit("case","bag","a","b",20));
+  assert(!s.offerExhibit("case","bag","a","c",20));
+  assert(!s.acceptExhibit("case","bag","c",20,21));
+  assert(s.restore(s.snapshot(21)));
+  assert(s.investigations().at("case").exhibits.front().holder()=="a");
+  assert(!s.acceptExhibit("case","bag","a",20,21));
+  assert(!s.acceptExhibit("case","bag","b",19,21));
+  assert(s.acceptExhibit("case","bag","b",20,21));
+  assert(events.back() == SimulationEventKind::TransferAccepted);
+  assert(!s.acceptExhibit("case","bag","b",20,22));
+  auto saved = s.snapshot(22);
+  assert(s.restore(saved));
+  auto downgraded = saved;
+  downgraded.version = 21;
+  assert(!s.restore(downgraded));
+  saved.investigations.front().exhibits.front().transfers.front().from = "b";
+  assert(!s.restore(saved));
+  assert(s.investigations().at("case").exhibits.front().holder()=="b");
+  assert(s.reportIncident({"new",IncidentKind::Crime,{1,1},3,23}));
+  auto unit = s.dispatch(23).at(0).officerId;
+  assert(s.updateTravel({"new",unit,TravelEvent::Arrived,{1,1},24}));
+  assert(s.beginReviewedCustody("new",{unit,"guest",25,Conduct::Assault,
+                                         KnowledgeSource::DirectObservation,1,true}));
+  assert(s.restore(s.snapshot(26)));
+  assert(s.releasedEpisodes().size()==1 && s.releasedEpisodes()[0].incidentId=="store");
+  assert(s.transitionCustody("guest",CustodyState::Released,27));
+  assert(!s.importCustody({"guest",unit,"store",CustodyState::Contact,28}));
+  auto duplicate = s.snapshot(28);
+  duplicate.releasedEpisodes.push_back(duplicate.releasedEpisodes.front());
+  assert(!s.restore(duplicate));
+}

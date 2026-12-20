@@ -15,7 +15,7 @@ Credits TrafficCase::paid() const {
   return amount;
 }
 Credits TrafficCase::outstanding() const {
-  return state == TrafficCaseState::Dismissed ? 0 : fine - paid();
+  return awaitingDelivery || state == TrafficCaseState::Dismissed ? 0 : fine - paid();
 }
 Credits TrafficCase::refunded() const {
   return state == TrafficCaseState::Dismissed ? paid() : 0;
@@ -41,6 +41,11 @@ bool Simulation::payFine(const EntityId &driver, const EntityId &id,
   if (it == trafficCases_.end() || !amount || !identifier(receipt))
     return false;
   auto &c = it->second;
+  if(c.court&&c.state==TrafficCaseState::Recorded){
+    const auto& court=*c.court;
+    if(now<court.updatedAt||(!court.hearings.empty()&&!court.decidedAt))
+      return false;
+  }
   if (c.driverId != driver ||
       (c.state != TrafficCaseState::Recorded &&
        c.state != TrafficCaseState::Upheld) ||
@@ -53,6 +58,7 @@ bool Simulation::payFine(const EntityId &driver, const EntityId &id,
       if (p.receipt == receipt)
         return false;
   c.payments.push_back({receipt, amount, now});
+  if(c.court&&c.state==TrafficCaseState::Recorded)c.court->updatedAt=now;
   emit({SimulationEventKind::FinePaid, now, id, driver, receipt});
   return true;
 }
@@ -100,7 +106,7 @@ bool Simulation::validatePayments() const {
       if (!identifier(p.receipt) || !receipts.insert(p.receipt).second ||
           !p.amount || p.amount > remaining ||
           !available.contains(c.driverId) || p.at < previous ||
-          (c.state != TrafficCaseState::Recorded && p.at > c.reopenedAt &&
+          (c.state != TrafficCaseState::Recorded && !(c.court&&c.court->dismissed) && p.at > c.reopenedAt &&
            (c.state != TrafficCaseState::Upheld || p.at < c.decidedAt)))
         return false;
       remaining -= p.amount;

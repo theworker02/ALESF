@@ -11,6 +11,8 @@ bool OfficerShift::onDuty() const {
   const auto &u = it->second;
   return city_.a_.at(u.agencyId).service == Service::Police &&
          !u.restricted() && u.state != UnitState::OffDuty &&
+         u.state != UnitState::Preparing && u.state != UnitState::OnBreak &&
+         !city_.attendingCourt(officer_) &&
          u.state != UnitState::OutOfService && u.distressId.empty() &&
          u.pursuitIncident.empty();
 }

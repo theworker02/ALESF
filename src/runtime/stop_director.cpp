@@ -11,6 +11,17 @@ bool StopDirector::assigned() const {
          it->second.follow->lead == lead_;
 }
 State StopDirector::current(Layer l) const {
+  if (l == Layer::Pedestrian) {
+    auto unit = city_.officers().find(lead_);
+    if (unit == city_.officers().end() || unit->second.restricted() ||
+        !unit->second.distressId.empty() || city_.attendingCourt(lead_))
+      return State::Done;
+    if (contact_.generation) {
+      if (unit->second.contactGeneration != contact_.generation) return State::Done;
+      if (!unit->second.pedestrian)
+        return unit->second.state == UnitState::Available ? State::LE_PED_RELEASE : State::Done;
+    } else if (unit->second.state != UnitState::Available) return State::Done;
+  }
   if (l == Layer::Routine) {
     auto unit = city_.officers().find(lead_);
     if (unit == city_.officers().end() || unit->second.restricted() ||
@@ -34,13 +45,14 @@ void StopDirector::set(State s) {
 }
 bool StopDirector::enter(State s, Role role) {
   const auto *b = lookup(s);
-  if (!b || b->layer == Layer::Routine || b->role != role)
+  if (!b || b->layer == Layer::Routine || b->layer == Layer::Pedestrian ||
+      b->role != role)
     return false;
   set(s);
   return true;
 }
 bool StopDirector::observe(Layer l, std::string_view guard) {
-  if (l == Layer::Routine)
+  if (l == Layer::Routine || l == Layer::Pedestrian)
     return false;
   auto to = next(current(l), guard);
   if (!to)
@@ -57,6 +69,17 @@ bool StopDirector::react(Layer l, Signal e) {
   auto to = next(current(l), e);
   if (!to)
     return false;
+  if (l == Layer::Pedestrian) {
+    if (*to == State::LE_TRAFFIC_REASSESS_THREAT) {
+      if (contact_.generation && city_.officers().at(lead_).pedestrian &&
+          !city_.releasePedestrian(lead_,contact_.generation,contact_.at)) return false;
+      contact_.generation = 0;
+      protective_ = true;
+      layers_[static_cast<size_t>(l)] = State::Done;
+    }
+    set(*to);
+    return true;
+  }
   if (e == Signal::ON_IMMINENT_LETHAL_THREAT ||
       e == Signal::ON_ACTIVE_RESISTANCE_OR_FLIGHT) {
     protective_ = true;
@@ -74,11 +97,17 @@ bool StopDirector::animate(ActionRuntime &runtime, State s,
   auto b = lookup(s);
   if (!b || actor.empty())
     return false;
-  if (!runtime.submit({seq,
+  auto submit = [&](ActionSequence sequence) {
+    if (s >= State::LE_PED_NOTICE && s < State::LE_PED_RELEASE)
+      return actor == lead_ && s == current(Layer::Pedestrian) &&
+             runtime.submitContact(city_,actor,contact_.generation,std::move(sequence));
+    return runtime.submit(std::move(sequence));
+  };
+  if (!submit({seq,
                        {{ActionKind::Animation, actor, actor + "/base",
                          std::string(b->animation.base)}}}))
     return false;
-  if (runtime.submit({seq + "/upper",
+  if (submit({seq + "/upper",
                       {{ActionKind::Animation, actor, actor + "/upper",
                         std::string(b->animation.additive)}}}))
     return true;
@@ -165,6 +194,8 @@ std::optional<Speech> StopDirector::speak(State s, const Slots &slots,
   auto line = expand(b->voice.pattern, slots);
   if (!line)
     return std::nullopt;
+  if (auto it=city_.officers().find(lead_);it!=city_.officers().end())
+    stress=std::max(stress,it->second.stress);
   auto voice = modulate(b->voice, stress);
   auto pcm = provider(*line, voice, rate);
   if (pcm.empty() || pcm.size() > 60 * rate ||

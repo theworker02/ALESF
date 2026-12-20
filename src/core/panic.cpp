@@ -52,6 +52,8 @@ bool Simulation::pressOfficerPanic(EntityId id, EntityId source,
   if (sender.response)
     call.parentIncidentId = sender.response->incidentId;
   sender.position = location;
+  pauseBeat(sender);
+  if (sender.state == UnitState::OnBreak) resumeBreak(sender,now);
   sender.activity = DutyActivity::Patrol;
   sender.resumePatrolAt = 0;
   sender.distressId = id;
@@ -102,7 +104,8 @@ bool Simulation::confirmFalseAlarm(std::string_view id, Tick now) {
   if (it == i_.end())
     return false;
   auto &call = it->second;
-  if (call.panicSource.empty() || call.state == IncidentState::Resolved ||
+  if (call.conflictingAlarmReport || call.work || call.requiresMedical || call.requiresFire ||
+      call.hasHostages || call.panicSource.empty() || call.state == IncidentState::Resolved ||
       now < call.reportedAt || !call.reviews.empty() || call.coverRequested)
     return false;
   for (const auto &key : call.assignedOfficerIds) {
@@ -166,6 +169,7 @@ bool Simulation::canDivert(const TrafficStop &stop, const Officer &u,
          (call.reviews.empty() || call.reviews.back().report.at <= now) &&
          !route.check.attempts && route.check.since <= now &&
          call.kind == IncidentKind::TrafficViolation && call.severity <= 2 &&
+         call.reliefFor.empty() && call.specialist.empty() && call.revisedAt <= now &&
          call.assignedOfficerIds.size() == 1 && !call.requiresMedical &&
          !call.requiresFire && !call.requiresTow && !call.hasHostages &&
          !call.coverRequested && !call.safety.requirePair;
@@ -178,6 +182,8 @@ void Simulation::finishStop(TrafficStop &stop, Tick now,
   releaseCamera(u,now);
   stop.updatedAt = now;
   stop.divertedTo = destination;
+  if (!destination.empty())
+    u.deferredReports.push_back({stop.civilianId,destination,now});
   if (u.state == UnitState::TrafficStop)
     u.state = UnitState::Available;
   if (!stop.supervisorId.empty() && stop.supervisorId != stop.officerId) {

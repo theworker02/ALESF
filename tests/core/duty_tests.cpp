@@ -117,6 +117,12 @@ void routineStops() {
   VehicleObservation car{"car", "driver", {}, 40, 50};
   assert(!d.beginRoutine(car, now));
   car.speedKph = 60;
+  ViolationSource source{"radar","local-speed",0,0,.9,.8};
+  assert(!d.beginRoutine(car,source,now));
+  source.maxAge = 100;
+  source.confidence = .7;
+  assert(!d.beginRoutine(car,source,now));
+  source.confidence = .9;
   std::set<State> visited;
   auto step = [&](std::string_view guard) {
     auto state = d.current(Layer::Routine);
@@ -126,11 +132,17 @@ void routineStops() {
     assert(d.advanceRoutine(guard, ++now, "ticket", 100));
   };
   for (bool cite : {false, true}) {
-    assert(d.beginRoutine(car, ++now));
+    assert(d.beginRoutine(car,source,++now));
     step("Verified");
     assert(!d.advanceRoutine("SiteSafe", now));
+    step("Delivered");
+    step("SiteSafe");
+    assert(d.reportPullOver({{10,0},true,false,false},++now));
+    assert(!d.advanceRoutine("Stopped",now));
+    assert(city.officers().at("A").pursuitIncident.empty());
+    assert(d.reportPullOver({{20,0},true,true,true},++now));
     for (auto g :
-         {"Delivered", "SiteSafe", "Stopped", "Parked", "NoGlare",
+         {"Stopped", "Parked", "NoGlare",
           "DriverClear", "Blocked", "PassengerClear", "AtRear", "Observed",
           "Checked", "Heard", "Explained", "Distress", "Ready"})
       step(g);
@@ -142,17 +154,30 @@ void routineStops() {
     for (auto g : {"Wallet", "Separated", "Shown", "Presented", "Mismatch"})
       step(g);
     assert(!d.advanceRoutine("Cleared", now));
-    for (auto g : {"Retry", "Shown", "Presented", "Verified"})
+    for (auto g : {"Retry", "Shown", "Presented"})
       step(g);
+    using enum DocumentCheck;
+    assert(d.verifyDocuments({Valid,Unknown,NotRequired},++now));
+    assert(!d.advanceRoutine("Verified",now));
+    assert(!d.advanceRoutine("Mismatch",now));
+    assert(city.restore(city.snapshot(now)));
+    assert(d.verifyDocuments({Valid,Valid,NotRequired},++now));
+    step("Verified");
     assert(!d.advanceRoutine("Cite", now));
     step(cite ? "Cite" : "Warn");
     step("Explained");
+    if (!cite) assert(!city.deliverWarning("driver","A",now));
     assert(!d.advanceRoutine("Reentered", now));
     step("Returned");
     step("Reentered");
     assert(city.trafficStops().at("driver").ended);
     assert(city.trafficRecord("driver").size() == size_t(cite));
     assert(city.restore(city.snapshot(now)));
+    const auto &audit = city.stopHistory().back().roadside;
+    assert(audit.warningAt.has_value() == !cite);
+    assert(audit.source && audit.source->speedKph==60 && audit.source->rule=="local-speed");
+    assert(audit.pullOver && audit.pullOver->position.x==20);
+    assert(audit.checks && audit.checks->cleared());
   }
   assert(visited.size() == 25);
   assert(d.beginRoutine(car, ++now));

@@ -131,8 +131,10 @@ int main(int argc, char **argv) try {
   actor.tick(20);
   std::set<State> seen;
   int spoken = 0;
+  unsigned interruptions=0;
   auto step = [&](std::string_view event) {
-    auto current = director.current(Layer::Routine);
+    bool pedestrian = routine.layer == Layer::Pedestrian;
+    auto current = director.current(routine.layer);
     auto b = lookup(current);
     require(b != nullptr);
     bool fresh = seen.insert(current).second;
@@ -148,11 +150,25 @@ int main(int argc, char **argv) try {
     require(pose.state == current && pose.bone_count == first.bone_count);
     if (b->animation.dominant != "NONE")
       require(neutral != pose.bone_matrices[right]);
+    if (b->animation.dominant != "NONE") {
+      routine.leftOccupied=routine.rightOccupied=true;
+      actor.set_stimulus(routine);
+      auto blocked=actor.tick(0);
+      require(blocked.degradedGesture && blocked.bone_matrices[right]==neutral);
+      routine.leftOccupied=routine.rightOccupied=false;
+      actor.set_stimulus(routine);
+    }
     if (fresh) {
-      auto renderedLine = preRender(current, director.routineSlots(context), .3,
-                                    24000, provider);
+      auto renderedLine =
+          preRender(current,
+                    pedestrian ? director.pedestrianSlots(context)
+                               : director.routineSlots(context),
+                    .3, 24000, provider);
       bool audible = !b->voice.pattern.empty();
-      require(actor.speakRoutine(context, .3, 24000, renderedLine) == audible);
+      require((pedestrian
+                   ? actor.speakPedestrian(context, .3, 24000, renderedLine)
+                   : actor.speakRoutine(context, .3, 24000, renderedLine)) ==
+              audible);
       auto out = actor.tick(.2f);
       require(bool(out.audio) == audible);
       if (audible) {
@@ -161,12 +177,44 @@ int main(int argc, char **argv) try {
                 out.audio->is_radio_transmission == b->audio.radio);
         require(std::string_view(out.audio->transcript).find('{') ==
                 std::string_view::npos);
+        if(!out.audio->is_radio_transmission && interruptions<2 && out.audio->sample_count>7200){
+          auto count=out.audio->sample_count;
+          Speech priority;
+          priority.line.route.radio=true;
+          priority.line.text="Urgent dispatch";
+          priority.line.endsMs=100;
+          priority.sampleRate=24000;
+          priority.pcm.assign(2400,.01f);
+          require(actor.interruptWithRadio(std::move(priority)));
+          auto interrupted=actor.tick(0);
+          require(interrupted.stopLocalVoice && interrupted.audio && interrupted.audio->is_radio_transmission);
+          routine.listenerPresent=interruptions==0;
+          actor.set_stimulus(routine);
+          auto resumed=actor.tick(.15f);
+          if(routine.listenerPresent)require(resumed.audio && !resumed.audio->is_radio_transmission && resumed.audio->sample_count<count);
+          else require(!resumed.audio);
+          routine.listenerPresent=true;
+          actor.set_stimulus(routine);
+          ++interruptions;
+        }
       }
     }
     actor.tick(20);
-    require(director.advanceRoutine(event, ++now, "citation", 75));
+    if (pedestrian) {
+      ++now;
+      require(director.advancePedestrian(event, now,
+                                         event == "Detain" ? "reported damage"
+                                         : event == "Safety"
+                                             ? "observed weapon threat"
+                                             : "",
+                                         now + 60));
+    } else if(event=="Summon"){
+      require(director.advanceRoutine(event,++now,"summons",100,TicketTerms{"Central Court","T-2",500,true}));
+    }else
+      require(director.advanceRoutine(event, ++now, "citation", 75));
   };
-  for (bool cite : {false, true}) {
+  for (auto disposition : {"Warn","Cite","Summon"}) {
+    bool cite=std::string_view(disposition)!="Warn";
     require(director.beginRoutine({"car", "driver", {}, 62, 50}, ++now));
     for (auto g :
          {"Verified", "Delivered", "SiteSafe", "Stopped", "Parked", "NoGlare"})
@@ -177,13 +225,59 @@ int main(int argc, char **argv) try {
           "Ready", "Heard", "Wallet", "Separated", "Shown", "Presented",
           "Mismatch", "Retry", "Shown", "Presented", "Verified"})
       step(g);
-    step(cite ? "Cite" : "Warn");
+    step(disposition);
     for (auto g : {"Explained", "Returned", "Reentered"})
       step(g);
   }
-  require(seen.size() == 25 && spoken == 12);
+  require(seen.size() == 26 && spoken == 13);
   std::cout << seen.size() << " routine poses, " << spoken
             << " synthesized lines\n";
+  seen.clear();
+  spoken = 0;
+  routine.layer = Layer::Pedestrian;
+  context = {{"topic", "the park"}, {"detail", "a blue bicycle"}};
+  auto contact = [&](std::initializer_list<std::string_view> path) {
+    require(director.beginPedestrian("guest", ++now));
+    for (auto event : path)
+      step(event);
+    require(director.current(Layer::Pedestrian) == State::Done);
+  };
+  contact({"Approach", "Clear", "Introduced", "Interested", "Recording",
+           "Continue", "Repeat", "Understood", "Answer", "Detail", "Correction",
+           "Finished", "Closed"});
+  contact({"Approach", "Clear", "Introduced", "Interested", "Name", "Skip",
+           "Leave", "Clear"});
+  for (auto claim :
+       {"offense:reported damage", "danger:observed weapon threat"})
+    require(city.shareKnowledge({"Alpha", "guest",
+                                 KnowledgeSource::DirectObservation, claim, .95,
+                                 now, now + 100}));
+  contact({"Detain", "Heard", "Hazard", "Safe", "Silent", "Check", "Reply",
+           "Complete", "Closed"});
+  require(
+      city.shareKnowledge({"Alpha", "guest", KnowledgeSource::Dispatch,
+                           "offense:reported damage", .95, now, now + 100}));
+  contact({"Detain", "Heard", "Explained", "Witness", "Response", "Safety",
+           "Explained", "Clear", "Clear", "Complete", "Closed"});
+  require(seen.size() == 25 && spoken == 17 && interruptions==2);
+  std::cout << seen.size() << " pedestrian poses, " << spoken
+            << " synthesized lines\n";
+  // An expired stop cancels a keyed line before it reaches the radio bus.
+  require(
+      city.shareKnowledge({"Alpha", "next", KnowledgeSource::Dispatch,
+                           "offense:reported damage", .95, now, now + 100}));
+  require(director.beginPedestrian("next", ++now));
+  ++now;
+  require(
+      director.advancePedestrian("Detain", now, "reported damage", now + 8));
+  for (auto event : {"Heard", "Explained", "Silent", "Check"})
+    require(director.advancePedestrian(event, ++now));
+  require(actor.speakPedestrian(context, .2, 24000, provider));
+  routine.simulationTick = now + 4;
+  actor.set_stimulus(routine);
+  auto released = actor.tick(.25f);
+  require(!released.audio && released.state == State::LE_PED_RELEASE &&
+          !director.pedestrianDetained());
   try {
     actor.tick(-1);
     return 1;

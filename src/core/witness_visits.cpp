@@ -3,6 +3,12 @@
 
 namespace civic_sentinel {
 namespace {
+bool validSupport(const InterviewSupport &s) {
+  return s.medium >= PromptMedium::Spoken && s.medium <= PromptMedium::Visual &&
+         (s.language.empty() ? s.medium != PromptMedium::Spoken :
+          s.language.size() <= 64 && s.language.find_first_not_of(
+              "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == EntityId::npos);
+}
 bool fraction(double x) { return x >= 0 && x <= 1; }
 VisitOutcome response(const WitnessContact &c, double empathy, double trust) {
   if (!c.present)
@@ -45,6 +51,21 @@ const char *reply(VisitOutcome result) {
 }
 } // namespace
 
+std::optional<PromptMedium> Simulation::suggestedMedium(const EntityId &id) const {
+  auto it=i_.find(id);
+  if(it==i_.end()||!it->second.visit)return {};
+  const auto &visit=*it->second.visit;
+  if(visit.support)return visit.support->medium;
+  const WitnessVisit *latest=nullptr;
+  EntityId latestId;
+  for(const auto &[key,c]:i_){
+    if(key==id||!c.visit||c.visit->witness!=visit.witness||c.visit->investigation!=visit.investigation||
+       c.visit->outcome==VisitOutcome::Pending||c.visit->contactedAt>it->second.reportedAt)continue;
+    if(!latest||latest->contactedAt<c.visit->contactedAt||
+       (latest->contactedAt==c.visit->contactedAt&&key>latestId)){latest=&*c.visit;latestId=key;}
+  }
+  return latest?latest->preference:std::nullopt;
+}
 bool Simulation::scheduleWitnessVisit(const EntityId &id,
                                       const EntityId &caseId,
                                       const EntityId &person, VisitPlace place,
@@ -77,6 +98,19 @@ bool Simulation::scheduleWitnessVisit(const EntityId &id,
   return true;
 }
 
+bool Simulation::requestInterviewSupport(const EntityId &id, const EntityId &actor,
+                                         EntityId language, PromptMedium medium, Tick now) {
+  InterviewSupport request{std::move(language), medium, now};
+  if (!validSupport(request) || !onScene(id, actor, now))
+    return false;
+  auto &visit = i_.at(id).visit;
+  if (!visit || visit->outcome != VisitOutcome::Pending || visit->support)
+    return false;
+  visit->support = request;
+  emit({SimulationEventKind::InterviewSupportRequested, now, id, actor, request.language});
+  return true;
+}
+
 std::optional<VisitOutcome>
 Simulation::interviewWitness(const EntityId &id, const EntityId &actor,
                              const WitnessContact &c, Tick now) {
@@ -88,6 +122,8 @@ Simulation::interviewWitness(const EntityId &id, const EntityId &actor,
     return std::nullopt;
   auto &call = it->second;
   auto &visit = *call.visit;
+  if(c.futurePreference && (*c.futurePreference<PromptMedium::Spoken||*c.futurePreference>PromptMedium::Visual))
+    return {};
   auto &file = v_.at(visit.investigation);
   auto &u = o_.at(actor);
   if (call.state != IncidentState::Active ||
@@ -101,6 +137,22 @@ Simulation::interviewWitness(const EntityId &id, const EntityId &actor,
       u.response->phase != ResponsePhase::OnScene ||
       distance(u.position, call.position) > 5)
     return std::nullopt;
+  // The host confirms delivery for this reply only. Never persist a live connection.
+  if (now < visit.roleAt || visit.role==InterviewRole::PermissionPending ||
+      visit.role==InterviewRole::Refused) return std::nullopt;
+  if (visit.support) {
+    const auto &need = *visit.support;
+    if (now < need.requestedAt)
+      return std::nullopt;
+    if (c.present && c.choice != WitnessChoice::Decline && c.choice != WitnessChoice::Later) {
+      if (c.interpreterNeeded || (!need.language.empty() &&
+          (c.interpretedLanguage != need.language || c.provider.size() > 256 ||
+           c.provider.find_first_not_of(" \t\r\n") == EntityId::npos)))
+        return VisitOutcome::NeedsInterpreter;
+      if (c.deliveredMedium != need.medium || !c.comprehensionConfirmed)
+        return VisitOutcome::NeedsAccessiblePrompt;
+    }
+  }
   double trust = 0;
   for (const auto &memory : memoriesFor(actor, visit.witness))
     if (memory.recordedAt <= now)
@@ -111,12 +163,14 @@ Simulation::interviewWitness(const EntityId &id, const EntityId &actor,
       std::find_if(file.witnesses.rbegin(), file.witnesses.rend(),
                    [&](const auto &w) { return w.witnessId == visit.witness; });
   const bool followUp = prior != file.witnesses.rend();
-  if (followUp && prior->recordedAt > now)
+  if (followUp && (std::max(prior->recordedAt, prior->confirmedAt) > now ||
+                   (visit.clarification && &*prior != &file.witnesses.at(*visit.clarification))))
     return std::nullopt;
   const bool given = result == VisitOutcome::Statement;
   if (given && followUp && prior->account != c.account)
     result = VisitOutcome::Revised;
   visit.outcome = result;
+  if(c.present&&result!=VisitOutcome::Declined)visit.preference=c.futurePreference;
   visit.contactedAt = now;
   visit.interviewer = actor;
   if (c.present) {
@@ -152,6 +206,7 @@ Simulation::interviewWitness(const EntityId &id, const EntityId &actor,
 bool Simulation::cancelWitnessVisit(const EntityId &id, Tick now) {
   auto it = i_.find(id);
   if (it == i_.end() || !it->second.visit ||
+      (it->second.visit->support && it->second.visit->support->requestedAt > now) ||
       it->second.visit->outcome != VisitOutcome::Pending)
     return false;
   auto &call = it->second;
@@ -178,10 +233,15 @@ bool Simulation::cancelWitnessVisit(const EntityId &id, Tick now) {
   return true;
 }
 
-bool Simulation::validateVisit(const Incident &call) const {
+bool Simulation::validateVisit(const Incident &call, Tick now) const {
   if (!call.visit)
     return call.kind != IncidentKind::WitnessVisit;
   const auto &v = *call.visit;
+  if (v.preference && (*v.preference<PromptMedium::Spoken || *v.preference>PromptMedium::Visual))return false;
+  if (v.support && (!validSupport(*v.support) || v.support->requestedAt < call.reportedAt ||
+                    v.support->requestedAt > now ||
+                    (v.outcome != VisitOutcome::Pending && v.support->requestedAt > v.contactedAt)))
+    return false;
   if (call.kind != IncidentKind::WitnessVisit || call.follow ||
       !v_.contains(v.investigation) || v.witness.empty() ||
       !std::isfinite(call.position.x) || !std::isfinite(call.position.y) ||
@@ -193,6 +253,12 @@ bool Simulation::validateVisit(const Incident &call) const {
       call.requiresTow || call.safety.interval || call.safety.requirePair)
     return false;
   const auto &file = v_.at(v.investigation);
+  if (v.role<InterviewRole::Witness || v.role>InterviewRole::Refused ||
+      v.roleAt>now || (v.role!=InterviewRole::Witness && v.roleAt<call.reportedAt) ||
+      (v.clarification && (*v.clarification>=file.witnesses.size() ||
+       file.witnesses[*v.clarification].witnessId!=v.witness)) ||
+      (v.statement && (v.role==InterviewRole::Refused || v.role==InterviewRole::PermissionPending)))
+    return false;
   for (const auto &id : call.assignedOfficerIds)
     if (o_.at(id).agencyId != file.agencyId || id == v.witness)
       return false;

@@ -35,7 +35,7 @@ struct Scene {
         if (arrested) {
           assert(!city.recordTrafficAction("arrest", "prior", "unit",
                                            TrafficAction::Arrest, reason, 0));
-          assert(city.beginCustody(
+          assert(city.importCustody(
               {"prior", "unit", "old", CustodyState::Detained, 0}));
           assert(city.recordTrafficAction("arrest", "prior", "unit",
                                           TrafficAction::Arrest, reason, 0,
@@ -146,7 +146,7 @@ void remedies(Simulation &s, const EntityId &id, Tick now) {
   released.custody.front().state = CustodyState::Released;
   assert(s.restore(released));
   assert(s.reportIncident({"separate", IncidentKind::Crime, {}, 2, now}));
-  assert(s.beginCustody(
+  assert(s.importCustody(
       {"prior", "boss", "separate", CustodyState::Detained, now}));
   assert(s.restore(s.snapshot(now)));
   assert(s.resolveTrafficCase("arrest", "review", dismiss, "Prior case only",
@@ -424,7 +424,7 @@ void missing() {
   assert(s.assessStop("driver", "boss", 8) == StopDecision::TakeOver);
   assert(s.reportIncident({"crime", IncidentKind::Crime, {}, 3, 8}));
   assert(
-      s.beginCustody({"driver", "unit", "crime", CustodyState::Detained, 9}));
+      s.importCustody({"driver", "unit", "crime", CustodyState::Detained, 9}));
   assert(!s.decideStop("driver", "boss", StopDecision::Release, "unsafe", 10));
 }
 } // namespace

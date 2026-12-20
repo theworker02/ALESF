@@ -77,7 +77,7 @@ void overlap() {
   assert(s.beginPursuit({"call", "lead"}, 10));
   assert(s.officers().at("lead").autoRecording);
   assert(s.endPursuit("lead", 11));
-  assert(s.beginCustody({"other", "lead", "call", CustodyState::Detained, 12}));
+  assert(s.importCustody({"other", "lead", "call", CustodyState::Detained, 12}));
   assert(s.officers().at("lead").autoRecording);
   assert(s.transitionCustody("other", CustodyState::Released, 13));
   assert(s.startBodyCamera("lead", "manual", 14));

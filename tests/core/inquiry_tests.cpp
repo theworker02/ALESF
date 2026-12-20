@@ -32,8 +32,16 @@ int main() {
   s.tick(7);
   s.tick(8);
   auto id = s.referrals().back().caseId;
+  assert(s.requestPreservation(id,"bwc",8));
+  assert(!s.requestPreservation(id,"bwc",8));
+  assert(s.requestPreservation(id,"absent",8));
+  assert(s.unavailableFootage(id,"absent","recorder offline",8));
+  assert(!s.attachFootage(id,VideoSource::Security,"absent","shop",1,9));
   assert(!s.attachFootage(id, VideoSource::Body, "late", "unit", 2, 9));
   assert(s.attachFootage(id, VideoSource::Body, "bwc", "unit", 2, 9));
+  assert(s.referrals().back().holds.front().retained);
+  assert(!s.referrals().back().holds.back().retained);
+  assert(s.restore(s.snapshot(9)));
   assert(s.attachFootage(id, VideoSource::Security, "security", "shop", 1, 9));
   s.tick(50);
   assert(s.referrals().back().stage == ReviewStage::Reviewing);

@@ -5,6 +5,20 @@ include(CMakePackageConfigHelpers)
 add_library(civic_sentinel
   src/core/simulation.cpp
   src/core/response.cpp
+  src/core/coordination.cpp
+  src/core/patrol.cpp
+  src/core/scene.cpp
+  src/core/pedestrian_contact.cpp
+  src/core/roadside.cpp
+  src/core/road_scene.cpp
+  src/core/community.cpp
+  src/core/scene_work.cpp
+  src/core/case_follow_up.cpp
+  src/core/continuity.cpp
+  src/core/public_service.cpp
+  src/core/proceedings.cpp
+  src/core/custody_procedure.cpp
+  src/core/exhibits.cpp
   src/core/officer_safety.cpp
   src/core/conduct.cpp
   src/core/panic.cpp
@@ -17,6 +31,7 @@ add_library(civic_sentinel
   src/core/stop_review.cpp
   src/core/stop_history.cpp
   src/core/traffic_remedies.cpp
+  src/core/traffic_court.cpp
   src/core/civilian_relief.cpp
   src/core/city_cameras.cpp
   src/core/stolen_vehicles.cpp
@@ -26,6 +41,7 @@ add_library(civic_sentinel
   src/core/officer_shift.cpp
   src/runtime/stop_director.cpp
   src/runtime/routine_stop.cpp
+  src/runtime/pedestrian_stop.cpp
   src/runtime/arm_pose.cpp
   src/runtime/action_runtime.cpp
   src/assets/asset_registry.cpp
@@ -46,6 +62,7 @@ if(ALESF_WITH_OZZ)
   target_sources(civic_sentinel PRIVATE $<TARGET_OBJECTS:alesf_ozz> src/runtime/officer_sim.cpp)
   target_compile_definitions(civic_sentinel PUBLIC ALESF_WITH_OZZ=1)
   install(FILES third_party/ozz/LICENSE.md DESTINATION share/licenses/ozz)
+  install(DIRECTORY assets/field_motion DESTINATION share/alesf)
 endif()
 target_compile_features(civic_sentinel PUBLIC cxx_std_20)
 target_include_directories(civic_sentinel PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -76,6 +93,36 @@ if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
   add_executable(civic_sentinel_response_tests tests/core/response_tests.cpp)
   target_link_libraries(civic_sentinel_response_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_response_tests COMMAND civic_sentinel_response_tests)
+  add_executable(civic_sentinel_continuity_tests tests/core/continuity_tests.cpp)
+  target_link_libraries(civic_sentinel_continuity_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_continuity_tests COMMAND civic_sentinel_continuity_tests)
+  add_executable(civic_sentinel_patrol_tests tests/core/patrol_tests.cpp)
+  target_link_libraries(civic_sentinel_patrol_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_patrol_tests COMMAND civic_sentinel_patrol_tests)
+  add_executable(civic_sentinel_road_tests tests/core/road_tests.cpp)
+  target_link_libraries(civic_sentinel_road_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_road_tests COMMAND civic_sentinel_road_tests)
+  add_executable(civic_sentinel_community_tests tests/core/community_tests.cpp)
+  target_link_libraries(civic_sentinel_community_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_community_tests COMMAND civic_sentinel_community_tests)
+  add_executable(civic_sentinel_scene_work_tests tests/core/scene_work_tests.cpp)
+  target_link_libraries(civic_sentinel_scene_work_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_scene_work_tests COMMAND civic_sentinel_scene_work_tests)
+  add_executable(civic_sentinel_follow_up_tests tests/core/follow_up_tests.cpp)
+  target_link_libraries(civic_sentinel_follow_up_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_follow_up_tests COMMAND civic_sentinel_follow_up_tests)
+  add_executable(civic_sentinel_custody_tests tests/core/custody_tests.cpp)
+  target_link_libraries(civic_sentinel_custody_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_custody_tests COMMAND civic_sentinel_custody_tests)
+  add_executable(civic_sentinel_recovery_tests tests/core/recovery_tests.cpp)
+  target_link_libraries(civic_sentinel_recovery_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_recovery_tests COMMAND civic_sentinel_recovery_tests)
+  add_executable(civic_sentinel_service_tests tests/core/service_tests.cpp)
+  target_link_libraries(civic_sentinel_service_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_service_tests COMMAND civic_sentinel_service_tests)
+  add_executable(civic_sentinel_proceedings_tests tests/core/proceedings_tests.cpp)
+  target_link_libraries(civic_sentinel_proceedings_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_proceedings_tests COMMAND civic_sentinel_proceedings_tests)
   add_executable(civic_sentinel_safety_tests tests/core/officer_safety_tests.cpp)
   target_link_libraries(civic_sentinel_safety_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_safety_tests COMMAND civic_sentinel_safety_tests)
@@ -109,6 +156,12 @@ if(BUILD_TESTING AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
   add_executable(civic_sentinel_duty_tests tests/core/duty_tests.cpp)
   target_link_libraries(civic_sentinel_duty_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_duty_tests COMMAND civic_sentinel_duty_tests)
+  add_executable(civic_sentinel_pedestrian_tests tests/core/pedestrian_tests.cpp)
+  target_link_libraries(civic_sentinel_pedestrian_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_pedestrian_tests COMMAND civic_sentinel_pedestrian_tests)
+  add_executable(civic_sentinel_court_tests tests/core/court_tests.cpp)
+  target_link_libraries(civic_sentinel_court_tests PRIVATE civic_sentinel)
+  add_test(NAME civic_sentinel_court_tests COMMAND civic_sentinel_court_tests)
   add_executable(civic_sentinel_playable_tests tests/playable_tests.cpp)
   target_link_libraries(civic_sentinel_playable_tests PRIVATE civic_sentinel)
   add_test(NAME civic_sentinel_playable_tests COMMAND civic_sentinel_playable_tests)

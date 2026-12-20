@@ -64,9 +64,35 @@ enum class State {
   LE_ROUTINE_CITATION,
   LE_ROUTINE_RETURN,
   LE_ROUTINE_RELEASE,
+  LE_PED_OBSERVE,
+  LE_PED_SPACE,
+  LE_PED_IDENTIFY,
+  LE_PED_CHOICE,
+  LE_PED_INVITE,
+  LE_PED_FILM,
+  LE_PED_NAME,
+  LE_PED_ACCOUNT,
+  LE_PED_REPHRASE,
+  LE_PED_LISTEN,
+  LE_PED_CHECKBACK,
+  LE_PED_THANK,
+  LE_PED_DECLINE,
+  LE_PED_NOTICE,
+  LE_PED_BASIS,
+  LE_PED_MOVE,
+  LE_PED_INQUIRY,
+  LE_PED_COMPARE,
+  LE_PED_RADIO,
+  LE_PED_WITNESS,
+  LE_PED_SAFETY,
+  LE_PED_FRISK,
+  LE_PED_WITHDRAW,
+  LE_PED_REASSESS,
+  LE_PED_RELEASE,
+  LE_ROUTINE_SUMMONS,
 };
 enum class Signal { ON_COMPLY, ON_PASSIVE_RESISTANCE, ON_ACTIVE_RESISTANCE_OR_FLIGHT, ON_IMMINENT_LETHAL_THREAT, ON_TIMEOUT_NO_RESPONSE };
-enum class Layer { Geometry, Assessment, Administration, Coordination, Routine };
+enum class Layer { Geometry, Assessment, Administration, Coordination, Routine, Pedestrian };
 enum class Role { SOLO, CONTACT_OFFICER, COVER_OFFICER, SUPERVISOR_FLS, PURSUIT_PRIMARY, PURSUIT_SECONDARY, EMS_LIAISON, K9_HANDLER };
 enum class Delivery { CALM_DIRECT, REQUEST_TONE, COMMAND_VOICE, RADIO_ROUTINE, RADIO_URGENT_SIGNAL100 };
 struct Edge { std::string_view guard; State target{}; };
@@ -467,8 +493,14 @@ inline constexpr std::array<Behavior,25> catalog{{
    "Idaho State Police - EHP-06-24 equipment and activation https://isp.idaho.gov/wp-content/uploads/Procedures/EHP-06-24-Body-Worn-Cameras.pdf#page=2"},
 }};
 #include "civic_sentinel/policy/routine_catalog.inc"
+#include "civic_sentinel/policy/pedestrian_catalog.inc"
 constexpr const Behavior *lookup(State state) {
+  if(state==State::LE_ROUTINE_SUMMONS)return &summonsBehavior;
   auto index = static_cast<std::size_t>(state);
+  if(index >= static_cast<std::size_t>(State::LE_PED_OBSERVE)){
+    auto offset=index-static_cast<std::size_t>(State::LE_PED_OBSERVE);
+    return offset<pedestrianCatalog.size()? &pedestrianCatalog[offset]:nullptr;
+  }
   if(index >= static_cast<std::size_t>(State::LE_ROUTINE_VERIFY)){
     auto offset=index-static_cast<std::size_t>(State::LE_ROUTINE_VERIFY);
     return offset<routineCatalog.size()? &routineCatalog[offset]:nullptr;

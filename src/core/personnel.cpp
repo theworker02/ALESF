@@ -12,6 +12,7 @@ bool Simulation::idleOfficer(std::string_view id, Tick now, Tick duration) {
       u.activity != DutyActivity::Patrol ||
       !u.distressId.empty() || a_.at(u.agencyId).service != Service::Police)
     return false;
+  pauseBeat(u);
   u.resumePatrolAt = now + duration;
   if (u.personality.idleInterval)
     u.nextIdleAt = u.personality.idleInterval >

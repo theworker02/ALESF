@@ -90,7 +90,10 @@ struct OfficerSim::Impl {
   ozz::vector<m::SimdFloat4> mask;
   std::vector<Matrix> local, model;
   std::optional<Speech> pending, playing;
-  std::optional<State> scheduledRoutine;
+  std::optional<State> scheduledState;
+  std::optional<State> playingState, pausedState;
+  std::optional<Speech> paused;
+  bool stopLocal{}, degraded{};
   OfficerAudioEvent event{};
   double ms{};
   int index(std::string_view name) const {
@@ -114,6 +117,7 @@ struct OfficerSim::Impl {
     for (auto &eye : rig.eyes)
       require(eye);
     for (auto limb : {&rig.left, &rig.right, &rig.leftLeg, &rig.rightLeg}) {
+      if ((limb==&rig.left&&!rig.leftIK)||(limb==&rig.right&&!rig.rightIK)) continue;
       if (parents[require(limb->end)] != require(limb->middle) ||
           parents[require(limb->middle)] != require(limb->root))
         throw std::invalid_argument("Invalid limb chain " + limb->root);
@@ -191,6 +195,7 @@ struct OfficerSim::Impl {
     refresh();
   }
   void animate(Stack stack, float dt, bool radio) {
+    degraded=false;
     base.sample(stack.base, dt);
     a::BlendingJob::Layer normal[1], add[1];
     normal[0].transform = ozz::make_span(base.samples);
@@ -215,32 +220,44 @@ struct OfficerSim::Impl {
     reach(rig.leftLeg, input.leftPlant);
     reach(rig.rightLeg, input.rightPlant);
     const auto anchor = [&](std::string_view key) -> std::optional<Point> {
-      if (input.layer == Layer::Routine && key != "NONE") {
+      if ((input.layer == Layer::Routine || input.layer == Layer::Pedestrian) &&
+          key != "NONE") {
         auto it = input.anchors.find(key);
         if (it != input.anchors.end())
           return it->second;
       }
       return {};
     };
-    if (auto goal = anchor(stack.dominant))
-      reach(rig.right, goal);
-    else if (input.tension >= rig.beltThreshold)
-      reach(rig.right, input.belt);
+    auto right=anchor(stack.dominant);
+    bool requested=!stack.dominant.empty() && stack.dominant!="NONE";
+    if (!right && input.layer != Layer::Pedestrian &&
+        input.tension >= rig.beltThreshold) right=input.belt;
+    if (rig.rightIK && !input.rightOccupied && right) reach(rig.right,right);
+    else if(requested || right)degraded=true;
+    std::optional<Point> left;
     if (radio ||
-        (stack.support == "SHOULDER_MIC" && input.layer == Layer::Routine))
-      reach(rig.left, input.mic);
+        (stack.support == "SHOULDER_MIC" &&
+         (input.layer == Layer::Routine || input.layer == Layer::Pedestrian)))
+      left=input.mic;
     else if (input.light == LightPose::Eye)
-      reach(rig.left, input.eyeLight);
+      left=input.eyeLight;
     else if (input.light == LightPose::Cross)
-      reach(rig.left, input.crossLight);
+      left=input.crossLight;
+    else left=anchor(stack.support);
+    if(rig.leftIK&&!input.leftOccupied&&left)reach(rig.left,left);
+    else if(left||radio||(!stack.support.empty()&&stack.support!="NONE"))degraded=true;
     auto target = input.hands       ? input.hands
                   : input.waistband ? input.waistband
                                     : input.face;
     if (auto focus = anchor(stack.gaze))
       target = focus;
-    else if (input.layer == Layer::Routine && stack.gaze == "FACE")
+    else if ((input.layer == Layer::Routine ||
+              input.layer == Layer::Pedestrian) &&
+             stack.gaze == "FACE")
       target = input.face;
-    else if (input.layer == Layer::Routine && stack.gaze != "HANDS")
+    else if ((input.layer == Layer::Routine ||
+              input.layer == Layer::Pedestrian) &&
+             stack.gaze != "HANDS")
       target.reset();
     if (target) {
       aim(require(rig.head), *target, .65f);
@@ -295,19 +312,32 @@ void OfficerSim::set_stimulus(const WorldStimulus &s) {
 bool OfficerSim::speakRoutine(const Slots &context, double stress,
                               unsigned rate, const SpeechProvider &provider,
                               bool openMic) {
+  return speakLayer(Layer::Routine, context, stress, rate, provider, openMic);
+}
+bool OfficerSim::speakPedestrian(const Slots &context, double stress,
+                                 unsigned rate, const SpeechProvider &provider,
+                                 bool openMic) {
+  return speakLayer(Layer::Pedestrian, context, stress, rate, provider,
+                    openMic);
+}
+bool OfficerSim::speakLayer(Layer layer, const Slots &context, double stress,
+                            unsigned rate, const SpeechProvider &provider,
+                            bool openMic) {
   auto &p = *impl;
   if (p.pending || (p.playing && p.playing->line.endsMs > p.ms) ||
       p.ms >= static_cast<double>(UINT64_MAX))
     return false;
-  auto state = p.director.current(Layer::Routine);
+  auto state = p.director.current(layer);
   if (state == State::Done)
     return false;
-  auto speech =
-      p.director.speak(state, p.director.routineSlots(context), stress, rate,
-                       provider, static_cast<uint64_t>(p.ms), false, openMic);
+  auto speech = p.director.speak(
+      state,
+      layer == Layer::Routine ? p.director.routineSlots(context)
+                              : p.director.pedestrianSlots(context),
+      stress, rate, provider, static_cast<uint64_t>(p.ms), false, openMic);
   if (!speech || !submitSpeech(std::move(*speech)))
     return false;
-  p.scheduledRoutine = state;
+  p.scheduledState = state;
   return true;
 }
 bool OfficerSim::submitSpeech(Speech line) {
@@ -321,12 +351,37 @@ bool OfficerSim::submitSpeech(Speech line) {
   p.pending = std::move(line);
   return true;
 }
+bool OfficerSim::interruptWithRadio(Speech line) {
+  auto &p=*impl;
+  if(!line.line.route.radio || p.pending || p.paused || !p.playing ||
+     p.playing->line.route.radio || p.playing->line.endsMs<=p.ms ||
+     line.line.endsMs<=line.line.startsMs || p.ms>=double(UINT64_MAX))return false;
+  auto duration=line.line.endsMs-line.line.startsMs;
+  line.keyedMs=line.line.startsMs=static_cast<uint64_t>(p.ms);
+  if(duration>UINT64_MAX-line.line.startsMs)return false;
+  line.line.endsMs=line.line.startsMs+duration;
+  auto local=std::move(p.playing);
+  p.playing.reset();
+  if(!submitSpeech(std::move(line))){p.playing=std::move(local);return false;}
+  p.stopLocal=true;
+  auto &clip=*local;
+  auto offset=static_cast<std::size_t>((p.ms-clip.line.startsMs)*clip.sampleRate/1000.);
+  if(offset<clip.pcm.size()&&p.playingState){
+    clip.pcm.erase(clip.pcm.begin(),clip.pcm.begin()+offset);
+    clip.localPcm.clear();
+    p.paused=std::move(local);
+    p.pausedState=p.playingState;
+  }
+  return true;
+}
 OfficerFrameOutput OfficerSim::tick(float dt) {
   if (!(dt >= 0 && std::isfinite(dt)))
     throw std::invalid_argument("Invalid tick");
   auto &p = *impl;
   p.ms += double(dt) * 1000;
   auto &s = p.input;
+  if (s.layer == Layer::Pedestrian && s.simulationTick)
+    p.director.advancePedestrian("Refresh", *s.simulationTick);
   if (s.signal) {
     p.director.react(s.layer, *s.signal);
     s.signal.reset();
@@ -334,13 +389,29 @@ OfficerFrameOutput OfficerSim::tick(float dt) {
   State state = p.director.current(s.layer);
   auto b = lookup(state);
   const OfficerAudioEvent *audio = nullptr;
-  if (p.scheduledRoutine &&
-      p.director.current(Layer::Routine) != *p.scheduledRoutine) {
+  if(p.paused){
+    if(!s.listenerPresent||!p.pausedState||state!=*p.pausedState){
+      p.paused.reset();
+      p.pausedState.reset();
+    }else if(!p.pending&&p.playing&&p.ms>=p.playing->line.endsMs){
+      p.pending=std::move(p.paused);
+      p.paused.reset();
+      p.scheduledState=p.pausedState;
+      p.pausedState.reset();
+      auto &line=*p.pending;
+      line.line.startsMs=static_cast<uint64_t>(p.ms);
+      line.line.endsMs=line.line.startsMs+1+line.pcm.size()*1000/line.sampleRate;
+    }
+  }
+  if (p.scheduledState &&
+      p.director.current(lookup(*p.scheduledState)->layer) !=
+          *p.scheduledState) {
     p.pending.reset();
-    p.scheduledRoutine.reset();
+    p.scheduledState.reset();
   }
   if (p.pending && p.ms >= p.pending->line.startsMs) {
-    p.scheduledRoutine.reset();
+    p.playingState=p.scheduledState;
+    p.scheduledState.reset();
     p.playing = std::move(p.pending);
     p.pending.reset();
     auto &line = *p.playing;
@@ -355,6 +426,8 @@ OfficerFrameOutput OfficerSim::tick(float dt) {
                (p.playing && p.playing->line.route.radio &&
                 p.ms < p.playing->line.endsMs);
   p.animate(b ? b->animation : Stack{}, dt, radio);
-  return {p.model.data(), p.local.data(), p.model.size(), audio, state};
+  bool stop=p.stopLocal;
+  p.stopLocal=false;
+  return {p.model.data(), p.local.data(), p.model.size(), audio, state,stop,p.degraded};
 }
 } // namespace civic_sentinel::high_risk

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -19,7 +20,7 @@ inline double distance(Position a, Position b) {
   return std::hypot(a.x - b.x, a.y - b.y);
 }
 enum class Service { Police, Fire, Medical, Towing };
-enum class UnitState { Available, Assigned, OffDuty, OutOfService, TrafficStop };
+enum class UnitState { Available, Assigned, OffDuty, OutOfService, TrafficStop, Preparing, OnBreak, PedestrianStop };
 enum class ResponsePhase { EnRoute, Delayed, OnScene };
 enum class TravelEvent { Congestion, RoadClosure, Arrived, Collision, Breakdown, OfficerDown };
 
@@ -29,6 +30,7 @@ struct OfficerSafetyPolicy {
   Tick interval{}, retryInterval{};
   unsigned attempts = 3;
   EntityId radioRecipient{};
+  EntityId fallbackRecipient{};
 };
 
 struct StatusCheck {
@@ -42,6 +44,11 @@ struct ResponseProgress {
   ResponsePhase phase = ResponsePhase::EnRoute;
   Tick updatedAt{}, blockedUntil{};
   StatusCheck check{};
+  Tick offerDeadline{};
+  std::optional<Tick> eta{};
+  unsigned replans{};
+  unsigned locationVersion{};
+  Position destination{};
 };
 
 // Positions and times come from the host's movement and physics systems.
@@ -52,6 +59,7 @@ struct TravelUpdate {
   Tick at{}, delay{};
   EntityId recoveryId{}, vehicleId{};
   bool injured = false;
+  std::optional<std::uint64_t> generation{};
 };
 enum class IncidentState { Reported, Active, Resolved };
 enum class IncidentKind {
@@ -66,7 +74,7 @@ enum class IncidentKind {
   OfficerDown,
   BusinessPanic,
   OfficerDistress,
-  WitnessVisit
+  WitnessVisit, WelfareCheck, MissingPerson
 };
 enum class BusinessKind { Restaurant, Store, Other };
 struct Business {
@@ -255,6 +263,11 @@ struct StopReferralSource {
   Tick reviewedAt{}, referredAt{};
   std::string footageNotes, releaseReason;
 };
+struct PreservationRequest {
+  EntityId recording, unavailableReason{};
+  Tick requested{}, answered{};
+  bool retained{};
+};
 struct ConductReferral {
   EntityId officerId, civilianId;
   Misconduct reason{};
@@ -268,6 +281,7 @@ struct ConductReferral {
   EntityId incidentId{};
   bool recordSupports{};
   std::optional<StopReferralSource> stopSource{};
+  std::vector<PreservationRequest> holds{};
 };
 struct Personality {
   double caution = .5, assertiveness = .5, empathy = .5, negotiation = .5,
@@ -313,6 +327,12 @@ struct AgencyPolicy {
   bool autoRecord = true;
   unsigned auditPercent = 10;
   std::uint64_t auditSeed = 1;
+  bool requireReviewedCustody = false;
+  Tick threatLifetime{}; // Zero requires an explicit update to clear danger.
+  bool confirmTicketDelivery{};
+  Tick pursuitApprovalWindow{};
+  unsigned searchRevision{};
+  std::vector<EntityId> searchableAreas{}, excludedItems{};
 };
 struct Agency {
   EntityId id;
@@ -329,6 +349,81 @@ struct LayoffRecord {
   Tick effectiveAt{};
   EntityId recalledBy{};
   Tick recalledAt{};
+};
+struct DutyBulletin {
+  EntityId id, text;
+  unsigned revision{};
+  bool read{}, withdrawn{};
+};
+struct DeferredStopReport {
+  EntityId driver, diversion;
+  Tick releasedAt{};
+  std::string resolution{};
+  Tick completedAt{};
+};
+struct PatrolShift {
+  Tick updatedAt{};
+  EntityId radio{}, camera{}, vehicle{};
+  bool roadworthy{}, lightsWorking{};
+  std::vector<DutyBulletin> bulletins{};
+  Tick breakUntil{};
+  unsigned recallSeverity{6};
+  EntityId lastCheckpoint{};
+  EntityId destination{};
+  Position target{};
+  std::vector<EntityId> missingKit{};
+  Tick restOwed{}, restSince{};
+};
+struct BeatPoint {
+  EntityId id;
+  Position position;
+};
+struct BeatLink {
+  EntityId from, to;
+  double cost{};
+  bool walkable{}, drivable{}, accessible{true};
+};
+struct PatrolLeg {
+  BeatPoint next;
+  std::uint64_t generation{};
+  bool driving{};
+};
+enum class ObservedActivity { Passing, SeekingHelp, Obstruction, Aggression };
+struct PursuitContext {
+  EntityId incidentId, officerId;
+  bool vehicleCannotBeSafelyStopped = false;
+  bool activeThreatToOthers = false;
+  bool safeDeploymentWindow = false;
+  bool supervisorAvailable = false;
+  // A host-controlled seed lets replay systems preserve interaction variety.
+  std::uint64_t variationSeed{};
+  bool operator==(const PursuitContext &) const = default;
+};
+enum class PursuitReview { Pending, Approved, Deferred, Denied };
+struct PursuitProposal {
+  PursuitContext context;
+  Tick proposedAt{}, reviewedAt{};
+  unsigned revision{};
+  PursuitReview decision{};
+  EntityId reviewer{};
+};
+struct PedestrianHold {
+  EntityId person, grounds;
+  Tick startedAt{}, deadline{};
+  bool checked{};
+  EntityId session{}, cue{}, confirmed{};
+  std::vector<EntityId> candidates{};
+};
+enum class DraftState { Editing, Paused, Archived };
+struct ReportDraft {
+  EntityId incident, body;
+  Tick updated{};
+  DraftState state{};
+  std::uint64_t generation{};
+};
+enum class MovementFailure { Blocked, TargetGone, Injured };
+struct FieldConditions {
+  double visibility{1}, daylight{1}, travelMultiplier{1};
 };
 struct Officer {
   EntityId id, agencyId;
@@ -357,6 +452,22 @@ struct Officer {
   bool trafficReviewAuthority = false;
   std::vector<LayoffRecord> layoffs{};
   std::unordered_map<EntityId, double> coverSuspicion{};
+  std::uint64_t pursuitGeneration{};
+  std::optional<PatrolShift> patrol{};
+  std::uint64_t legGeneration{};
+  std::vector<EntityId> qualifications{};
+  std::vector<DeferredStopReport> deferredReports{};
+  std::optional<PursuitProposal> proposal{};
+  std::optional<PedestrianHold> pedestrian{};
+  std::uint64_t contactGeneration{};
+  std::optional<ReportDraft> draft{};
+  std::vector<ReportDraft> archivedDrafts{};
+  EntityId unavailableFor{};
+  Tick unavailableSince{};
+  std::uint64_t movementGeneration{};
+  FieldConditions conditions{};
+  double stress{};
+  Tick stressAt{};
   bool laidOff() const { return !layoffs.empty() && layoffs.back().recalledBy.empty(); }
   bool restricted() const { return suspendedUntil || terminated || inCustody || laidOff(); }
   bool canSupervise() const { return !restricted() && (supervisor || rank >= PoliceRank::Sergeant); }
@@ -367,10 +478,12 @@ struct EncounterMemory {
   std::string summary;
   double trustDelta{};
   bool resultedInCustody{};
+  std::string closedPedestrianGrounds{};
 };
 class IPersistence {
 public:
   virtual ~IPersistence() = default;
+  virtual std::optional<std::vector<EncounterMemory>> checkpoint() const { return {}; }
   virtual void saveEncounter(const EncounterMemory &) = 0;
   virtual std::vector<EncounterMemory>
       encountersFor(std::string_view, std::string_view) const = 0;
@@ -380,14 +493,85 @@ class InMemoryPersistence : public IPersistence {
 
 public:
   void saveEncounter(const EncounterMemory &m) override { m_.push_back(m); }
+  std::optional<std::vector<EncounterMemory>> checkpoint() const override { return m_; }
   std::vector<EncounterMemory> encountersFor(std::string_view o,
                                              std::string_view c) const override;
 };
+enum class Readback { Pending, Verbal, Written, Assisted, Declined };
 struct WitnessStatement {
   EntityId witnessId;
   std::string account;
   double reliability = .5;
   Tick recordedAt{};
+  EntityId originalSource{};
+  std::optional<Tick> observedAt{};
+  std::optional<std::size_t> previous{};
+  Readback readback{};
+  Tick confirmedAt{};
+};
+struct ExhibitTransfer {
+  EntityId from, to;
+  Tick offeredAt{};
+  std::optional<Tick> acceptedAt{};
+};
+struct Exhibit {
+  EntityId id, collector, origin;
+  Tick collectedAt{};
+  std::vector<ExhibitTransfer> transfers{};
+  EntityId returnedTo{}, receipt{};
+  Tick returnedAt{};
+  const EntityId &holder() const {
+    if (transfers.empty()) return collector;
+    const auto &last = transfers.back();
+    return last.acceptedAt ? last.to : last.from;
+  }
+};
+enum class CallbackState { Pending, Ready, Withdrawn, Expired, Delivered };
+struct SafeCallback {
+  EntityId person, medium;
+  Tick earliest{}, latest{}, updated{};
+  CallbackState state{};
+};
+enum class LeadState { Offered, Accepted, Queued, Complete };
+struct CaseLead {
+  EntityId key, skill, investigator;
+  Tick deadline{}, updated{};
+  LeadState state{};
+};
+struct CanvassVisit {
+  EntityId address, visit;
+  unsigned round{};
+};
+struct CaseManifest {
+  EntityId lead, recipient, question;
+  std::vector<EntityId> exhibitIds;
+  Tick at{};
+};
+enum class CountDecision { Pending, Dismissed, Sustained };
+struct CaseCount {
+  EntityId key, subject;
+  CountDecision decision{};
+  Tick at{};
+};
+enum class AppearanceRole { Witness, Officer, Subject };
+struct Appearance {
+  EntityId key, person;
+  AppearanceRole role{};
+  Tick due{}, issued{};
+  std::optional<Tick> served{}, attended{};
+  bool missed{};
+  EntityId recall{}, reviewedRecording{};
+  bool released{};
+};
+struct ReviewBasis {
+  EntityId review, evidence;
+};
+struct CaseProceedings {
+  std::vector<CanvassVisit> visits{};
+  std::vector<CaseManifest> manifests{};
+  std::vector<CaseCount> counts{};
+  std::vector<Appearance> appearances{};
+  std::vector<ReviewBasis> reviews{};
 };
 struct Investigation {
   EntityId id, agencyId;
@@ -396,6 +580,10 @@ struct Investigation {
   std::vector<std::string> evidence;
   std::vector<WitnessStatement> witnesses;
   double leadConfidence{};
+  std::vector<Exhibit> exhibits{};
+  std::vector<SafeCallback> callbacks{};
+  std::vector<CaseLead> leads{};
+  std::optional<CaseProceedings> proceedings{};
 };
 enum class Conduct { Peaceful, LoudSpeech, UnreasonableNoise, PublicFight, Assault };
 enum class Disposition { NoAction, Investigate, RequestQuiet, Warn, Cite, CustodyEligible };
@@ -423,6 +611,7 @@ struct VehicleFollow {
   std::vector<EntityId> occupants{};
   std::size_t current{};
   EntityId encounter{};
+  std::optional<Tick> lostAt{};
 };
 enum class FlightState { Reported, Pursuing, LostSight, Surrendered, CalledOff };
 struct OccupantFlight {
@@ -434,13 +623,25 @@ struct OccupantFlight {
 enum class VisitPlace { Scene, Home, Workplace, Station };
 enum class WitnessChoice { Automatic, Speak, Decline, Later };
 enum class VisitOutcome { Pending, Absent, Declined, Reschedule, NeedsPrivacy,
-                          NeedsInterpreter, NoRecall, Statement, Revised, Cancelled };
+                          NeedsInterpreter, NoRecall, Statement, Revised, Cancelled,
+                          NeedsAccessiblePrompt };
+enum class PromptMedium { Spoken, Text, Visual };
+struct InterviewSupport {
+  EntityId language{};
+  PromptMedium medium{};
+  Tick requestedAt{};
+};
 struct WitnessContact {
   bool present = true, privateSetting = true, interpreterNeeded = false;
   WitnessChoice choice = WitnessChoice::Automatic;
   double willingness = .65, distress = 0, reliability = .7;
   std::string account{};
+  EntityId interpretedLanguage{}, provider{};
+  PromptMedium deliveredMedium{};
+  bool comprehensionConfirmed{};
+  std::optional<PromptMedium> futurePreference{};
 };
+enum class InterviewRole { Witness, PermissionPending, Subject, Refused };
 struct WitnessVisit {
   EntityId investigation, witness;
   VisitPlace place{};
@@ -448,6 +649,98 @@ struct WitnessVisit {
   EntityId interviewer{};
   Tick contactedAt{};
   std::optional<std::size_t> statement{};
+  std::optional<InterviewSupport> support{};
+  InterviewRole role{};
+  Tick roleAt{};
+  std::optional<std::size_t> clarification{};
+  std::optional<PromptMedium> preference{};
+};
+enum class TowChoice { Pending, Requested, Declined, NotNeeded };
+struct RoadParty {
+  EntityId vehicle, driver;
+  bool injuryReported{};
+  TowChoice towing{};
+};
+enum class AssessmentChoice { Offered, Accepted, Declined, Unable };
+enum class AssessmentOutcome { Explain, Adapt, Deferred, Declined, PolicyReview, Medical };
+struct DrivingInquiry {
+  EntityId driver;
+  bool drivingObserved{}, symptoms{}, communicationBarrier{}, mobilityBarrier{};
+  AssessmentChoice choice{};
+};
+struct RoadScene {
+  std::vector<RoadParty> parties{};
+  EntityId closedLane{}, authorizedFlow{};
+  std::optional<DrivingInquiry> inquiry{};
+  Tick updatedAt{};
+};
+enum class MediationResult { Gathering, Offered, Agreed, Withdrawn };
+struct Mediation {
+  EntityId first, second, firstAccount{}, secondAccount{}, proposal{};
+  bool firstAgreed{}, secondAgreed{};
+  MediationResult result{};
+  Tick updatedAt{};
+};
+enum class WelfareResult { NoAnswer, ContactVerified, NeedsMedical };
+struct WelfareAttempt {
+  EntityId officer, person;
+  WelfareResult result{};
+  Tick at{};
+};
+struct MissingReport {
+  EntityId investigation, reporter, person, description;
+  Tick lastSeen{};
+  bool child{};
+};
+struct SearchAssignment {
+  EntityId area, officer;
+  Tick assignedAt{};
+};
+struct PersonSearch {
+  MissingReport report;
+  std::vector<SearchAssignment> areas{};
+  EntityId located{}, recipient{};
+  bool closed{};
+  Tick updatedAt{};
+};
+enum class AidResult { Active, Interrupted, Completed };
+struct AidAttempt {
+  EntityId responder;
+  Tick started{}, updated{};
+  AidResult result{};
+};
+struct SceneEntry {
+  EntityId visitor, recorder;
+  Tick at{};
+  bool entering{};
+};
+struct PartyAssessment {
+  EntityId person, officer;
+  bool acceptedSeparation{}, injured{};
+  Tick at{};
+};
+struct PropertyClaim {
+  EntityId investigation, claimant, item, description;
+  Tick at{};
+};
+struct SceneWork {
+  Tick updated{};
+  std::vector<PartyAssessment> parties{};
+  std::vector<PropertyClaim> claims{};
+  std::vector<SceneEntry> access{};
+  std::vector<AidAttempt> aid{};
+  EntityId fireLead{}, accessRoute{}, restrictedPath{}, authority{}, guard{};
+  bool cleared{};
+  EntityId communicator{}, draft{};
+  std::vector<std::string> commitments{};
+  bool dialogueOpen{};
+  unsigned channel{};
+  struct Post { EntityId point, officer; bool accessible{}; };
+  std::vector<Post> posts{};
+  enum class Evacuation { Pending, Inaccessible, NeedsRide, Accounted };
+  struct Location { EntityId place, officer; Evacuation result{}; };
+  std::vector<Location> locations{};
+  std::vector<EntityId> exchangeRecipients{};
 };
 struct Incident {
   EntityId id;
@@ -473,12 +766,30 @@ struct Incident {
   std::optional<VehicleFollow> follow{};
   std::vector<OccupantFlight> flights{};
   std::optional<WitnessVisit> visit{};
+  Tick acknowledgmentWindow{};
+  EntityId careRequestedBy{}, careAcceptedBy{};
+  Tick careUpdatedAt{};
+  bool requiresLights{};
+  EntityId reliefFor{}, reliefBrief{}, specialist{};
+  EntityId reliefAgency{}, acceptedLead{};
+  Tick reliefAt{}, revisedAt{};
+  unsigned revision{};
+  std::optional<RoadScene> road{};
+  std::optional<Mediation> mediation{};
+  std::vector<WelfareAttempt> welfare{};
+  std::optional<PersonSearch> search{};
+  std::optional<SceneWork> work{};
+  bool conflictingAlarmReport{};
+  EntityId duplicateOf{}, anonymousConcern{};
+  unsigned locationVersion{};
+  Tick locationAt{};
 };
 struct DispatchAssignment {
   EntityId incidentId, officerId;
   double score{};
   bool mutualAid{};
   double travelCost{};
+  Tick offerDeadline{};
 };
 // Pure host query. nullopt means no usable route. Without a provider
 // dispatch uses straight-line distance in the game's world units.
@@ -487,12 +798,42 @@ struct ResponsePlan {
   bool prioritizeDeescalation = true, requestNegotiator = false,
        requestMedical = false, containScene = false;
 };
+enum class Understanding { Awaiting, NeedsInterpreter, Rephrase, Understood };
+enum class WelfareResponse { Well, NoResponse, Distress };
+struct WelfareCheck {
+  Tick at{};
+  EntityId monitor;
+  WelfareResponse response{};
+};
+struct PropertyEntry {
+  EntityId item, area, exhibitCase{};
+  unsigned revision{};
+  bool returned{};
+};
+struct TransportLeg {
+  EntityId vehicle, seat;
+  Tick boarded{};
+  bool interrupted{};
+};
+struct CustodyProcedure {
+  EntityId grounds, offer{}, agreement{}, facility{};
+  Understanding understanding{};
+  Tick interval{}, due{};
+  bool overdue{}, verified{}, receiptOffered{}, signedReceipt{}, released{};
+  std::vector<WelfareCheck> checks{};
+  std::vector<PropertyEntry> property{};
+  std::vector<TransportLeg> legs{};
+  EntityId reviewer{}, recording{}, missingReason{}, disposition{};
+  std::size_t aidAttempts{};
+  std::vector<EntityId> formerOwners{};
+};
 struct CustodyRecord {
   EntityId civilianId, officerId, incidentId;
   CustodyState state = CustodyState::Contact;
   Tick updatedAt{};
   EntityId warrantId{}, reviewCaseId{};
   EntityId trafficArrestId{};
+  std::optional<CustodyProcedure> procedure{};
 };
 struct DetectionObservation {
   double visibility = 1., noise = 0., proximity = 0., priorSuspicion = 0.;
@@ -520,6 +861,29 @@ struct StopReview {
   std::string takeoverReason, releaseReason;
   EntityId referralId{};
 };
+struct ViolationSource {
+  EntityId source, rule;
+  Tick observedAt{}, maxAge{};
+  double confidence{}, minimumConfidence{};
+  double speedKph{}, limitKph{};
+  bool validAt(Tick) const;
+};
+enum class DocumentCheck { Unknown, Valid, Invalid, NotRequired };
+struct DocumentChecks {
+  DocumentCheck license{}, registration{}, insurance{};
+  bool cleared() const;
+  bool mismatch() const;
+};
+struct PullOver {
+  Position position{};
+  bool acknowledged{}, safeSite{}, stopped{};
+};
+struct RoadsideRecord {
+  std::optional<ViolationSource> source{};
+  std::optional<PullOver> pullOver{};
+  std::optional<DocumentChecks> checks{};
+  std::optional<Tick> warningAt{};
+};
 struct TrafficStop {
   EntityId civilianId, officerId, vehicleId;
   DocumentStatus documents = DocumentStatus::NotRequested;
@@ -534,6 +898,7 @@ struct TrafficStop {
   std::optional<StopReview> review{};
   std::string statedReason{};
   std::vector<EntityId> trafficCaseIds{};
+  RoadsideRecord roadside{};
 };
 enum class TrafficAction { Citation, Arrest };
 enum class TrafficCaseState { Recorded, Reopened, Upheld, Dismissed };
@@ -551,6 +916,34 @@ struct DismissalNotice {
   bool read{};
   std::string ruling;
 };
+// For payable tickets dueAt is the response deadline. Mandatory tickets
+// use it for the first court appearance. All dates use simulation ticks.
+struct TicketTerms {
+  std::string venue, offenseCode;
+  Tick dueAt{};
+  bool mandatory{};
+  Tick checkInWindow{};
+};
+struct Hearing {
+  Tick scheduledAt{}, date{};
+  bool officerRequired{};
+  Tick driverAt{}, officerAt{};
+  std::string reason;
+  std::string driverStatement{}, officerStatement{};
+};
+struct CourtFile {
+  struct Correction {
+    EntityId previousVenue;
+    Tick at{};
+  };
+  TicketTerms terms;
+  std::vector<Hearing> hearings;
+  Tick updatedAt{}, remindedAt{}, overdueAt{}, decidedAt{};
+  std::string ruling;
+  bool dismissed{};
+  std::vector<Correction> corrections{};
+  Tick dueAt() const { return hearings.empty()?terms.dueAt:hearings.back().date; }
+};
 struct TrafficCase {
   EntityId id, driverId, officerId, custodyIncident{};
   EntityId investigationId{};
@@ -565,9 +958,18 @@ struct TrafficCase {
   Credits fine{};
   std::vector<FinePayment> payments{};
   bool noticeRead{};
+  std::optional<CourtFile> court{};
+  bool awaitingDelivery{};
+  std::optional<Tick> deliveredAt{};
   Credits paid() const;
   Credits outstanding() const;
   Credits refunded() const;
+};
+struct TrafficReport {
+  struct Finding { EntityId rule, ticket{}; bool warning{}; };
+  std::vector<Finding> findings;
+  std::vector<EntityId> returned;
+  Tick filed{};
 };
 struct ArchivedStop {
   EntityId id, officerId, driverId, vehicleId, recordingId, mediaKey;
@@ -577,6 +979,8 @@ struct ArchivedStop {
   std::optional<StopAccount> driver, officer;
   std::size_t frameCount{};
   std::vector<EntityId> trafficCaseIds{};
+  RoadsideRecord roadside{};
+  std::optional<TrafficReport> report{};
 };
 struct HistoricalReview {
   EntityId id;
@@ -716,6 +1120,8 @@ struct HighRiskEncounter {
   ComplianceSignal compliance = ComplianceSignal::None;
   bool immediateDanger = false;
   Tick updatedAt{};
+  bool activeAttack{};
+  std::uint64_t attackGeneration{};
 };
 struct ResponseDecision {
   ResponseState state = ResponseState::Observation;
@@ -729,15 +1135,8 @@ struct ResponseDecision {
 struct EncounterThreat {
   bool officerAttacked = false;
   bool activeThreatToOthers = false;
-};
-struct PursuitContext {
-  EntityId incidentId, officerId;
-  bool vehicleCannotBeSafelyStopped = false;
-  bool activeThreatToOthers = false;
-  bool safeDeploymentWindow = false;
-  bool supervisorAvailable = false;
-  // A host-controlled seed lets replay systems preserve interaction variety.
-  std::uint64_t variationSeed{};
+  // Untimestamped facts describe this tick. Historical reports are not live threats.
+  std::optional<Tick> observedAt{};
 };
 struct PursuitDecision {
   PursuitAction action = PursuitAction::Monitor;
@@ -778,6 +1177,7 @@ struct EmergencyVehicle {
   bool grapplerInstalled = false;
   bool grapplerOperational = true;
   bool immobilized = false;
+  std::vector<EntityId> custodySeats{};
 };
 struct VehicleGrapplerSession {
   EntityId id, officerVehicleId, subjectVehicleId, officerId, subjectId,
@@ -859,17 +1259,46 @@ enum class SimulationEventKind {
   StolenVehicleVerified, PlateWatchCleared, VehicleFollowStarted,
   HighRiskStopSignaled, OccupantExitOrdered, OccupantSecured, VehicleCleared,
   VehicleFollowCancelled, OccupantFled, FootPursuitStarted, FootPursuitEnded,
-  VisitScheduled, WitnessDialogue, WitnessVisitCompleted, OfficerLaidOff, OfficerRecalled
+  VisitScheduled, WitnessDialogue, WitnessVisitCompleted, OfficerLaidOff, OfficerRecalled,
+  CourtSummonsServed, HearingScheduled, OfficerSummoned, CourtReminder,
+  TicketOverdue, AppearanceMissed, CourtCheckIn, CourtRuling, TestimonyRecorded,
+  AssignmentOffered, AssignmentExpired, AssignmentAccepted, EtaUpdated,
+  CareRequested, CareAccepted, ExhibitCollected, TransferOffered, TransferAccepted,
+  PursuitEnded, BriefingUpdated, PatrolReady, BeatRouted, CheckpointReached,
+  BreakStarted, BreakEnded, ReliefRequested, ReliefAccepted, PriorityRevised,
+  SpecialistRequested, CallRecalled, DeferredReportClosed, ReliefDeclined,
+  PullOverUpdated, DocumentsChecked, WarningDelivered, TicketAwaitingDelivery,
+  TicketDelivered, VenueCorrected, VehicleAssessed, TrafficDirected, DrivingAssessment,
+  PursuitRequested, PursuitReviewed, ContactLost, ContactRestored,
+  PedestrianHeld, PedestrianReleased, MediationUpdated, WelfareUpdated,
+  SearchOpened, SearchAreaAssigned, PersonLocated, SearchClosed, InterviewSupportRequested,
+  AlarmConflict, PropertyReported, PartyAssessed, AidChanged, FireHandoff,
+  PathRestricted, PathCleared, AccessRecorded, NegotiationChanged, GuardRequired, GuardAccepted,
+  CallbackReady, CallbackWithdrawn, InterviewPaused, ReadbackRequested, CorroborationRequested,
+  HoldRequested, HoldUnavailable, LeadOffered, LeadRequeued, LeadAccepted, LeadClosed,
+  GroundsPresented, CommunicationNeeded, TermsProposed, CustodyHandoff, PropertyReceipt,
+  RestraintAdjustment, WelfareDue, TransportReplacement, BookingAccepted, ReleaseReceipt,
+  PostActionReview, SearchPolicyChanged, ReplanRequested, ReplacementRequested, DraftPaused, DraftArchived,
+  KitDiscrepancy, RestRequested, MeetingHeld, LocationReadBack, ReportsLinked, TrafficReportFiled,
+  ExchangeDelivered, PostChanged, EvacuationUpdated, CaseReopened, ExhibitReturned,
+  AppearanceServed, CountDecided, ManifestOffered
 };
 struct SimulationEvent {
   SimulationEventKind kind{};
   Tick at{};
   EntityId primaryId, secondaryId;
   std::string detail;
+  std::size_t noticeRevision{};
+  std::uint64_t sequence{};
+};
+struct EventReplay {
+  std::uint64_t cursor{};
+  bool gap{};
+  std::vector<SimulationEvent> events{};
 };
 using EventSink = std::function<void(const SimulationEvent &)>;
 struct SimulationSnapshot {
-  static constexpr std::uint32_t currentVersion = 20;
+  static constexpr std::uint32_t currentVersion = 24;
   std::uint32_t version = currentVersion;
   Tick capturedAt{};
   Policy policy{};
@@ -894,8 +1323,18 @@ struct SimulationSnapshot {
   std::unordered_map<EntityId, TrafficCase> trafficCases;
   std::unordered_map<EntityId, Credits> openingBalances;
   CityCameraNetwork cityCameras;
+  std::vector<CustodyRecord> releasedEpisodes{};
+  std::uint64_t cursor{};
+  std::optional<std::vector<EncounterMemory>> memories{};
 };
+namespace high_risk { class StopDirector; }
 class Simulation {
+  friend class high_risk::StopDirector;
+  bool knowsGrounds(const EntityId &, const EntityId &, std::string_view,
+                    std::string_view, Tick) const;
+  bool holdPedestrian(const EntityId &, PedestrianHold, Tick);
+  bool releasePedestrian(const EntityId &, std::uint64_t, Tick);
+  void expireContacts(Tick);
   friend class OfficerShift;
   IPersistence &p_;
   Policy policy_{};
@@ -904,6 +1343,7 @@ class Simulation {
   std::unordered_map<EntityId, Incident> i_;
   std::unordered_map<EntityId, Investigation> v_;
   std::unordered_map<EntityId, CustodyRecord> c_;
+  std::vector<CustodyRecord> releasedEpisodes_;
   std::unordered_map<EntityId, TrafficStop> t_;
   std::unordered_map<EntityId, Business> businesses_;
   std::unordered_map<EntityId, std::vector<KnowledgeRecord>> k_;
@@ -940,13 +1380,19 @@ class Simulation {
   void orderExit(Incident &, Tick);
   void advanceExit(Incident &, Tick);
   bool validateFlights(const Incident &) const;
-  bool validateVisit(const Incident &) const;
+  bool validateVisit(const Incident &, Tick) const;
+  bool validateWork(const Incident &, Tick) const;
+  bool workReady(const Incident &, Tick) const;
+  bool canWork(const EntityId &, const EntityId &, Tick) const;
+  void interruptWork(Incident &, const EntityId &, Tick);
   void closeFlights(Incident &, Tick);
   void confirmSighting(CameraState &, CameraSighting &, const PlateWatch &,
                        const EntityId &, Tick);
   void expireCameras(Tick);
   const StopPatternReview *completedPattern(const EntityId &, Tick) const;
   bool validateRemedies() const;
+  bool validateCourt(const TrafficCase&) const;
+  void notifyTrafficDecision(const TrafficCase&, Tick);
   std::optional<DisciplineAction> applyDiscipline(const EntityId &, const EntityId &,
                                                    bool, Tick, std::string);
   void archiveStop(const TrafficStop &);
@@ -986,9 +1432,41 @@ class Simulation {
   bool captureBribe(const Officer &, const EntityId &, Tick,
                     const std::vector<BribeObservation> &);
   std::vector<EventSink> sinks_;
+  std::uint64_t cursor_{};
+  std::size_t historyLimit_{};
+  std::deque<SimulationEvent> journal_;
+  std::optional<std::vector<EncounterMemory>> memoryBranch_;
+  std::optional<Tick> legacyCutoff_;
+  std::vector<EncounterMemory> newMemories_;
   RouteCost routeCost_;
   void emit(SimulationEvent);
   bool loadSnapshot(const SimulationSnapshot &);
+  bool validateExhibits(const Investigation &, Tick) const;
+  bool validateFollowUp(const Investigation &, Tick) const;
+  bool validateService(Tick) const;
+  bool generalFile(const EntityId &) const;
+  bool validateProceedings(Tick) const;
+  void updateAppearances(Tick);
+  std::optional<BeatPoint> nextPoint(Position,const std::vector<BeatPoint>&,const std::vector<BeatLink>&,const EntityId&,bool,bool) const;
+  CustodyRecord *activeProcedure(const EntityId &, Tick);
+  bool validateProcedures(Tick) const;
+  void monitorCustody(Tick);
+  void reconcileRelease(CustodyRecord &, Tick);
+  void updateFollowUp(Tick);
+  bool qualifiedFor(const Investigation &, const EntityId &, const EntityId &) const;
+  bool validatePatrol(const SimulationSnapshot &) const;
+  bool validateRoadside(const SimulationSnapshot &) const;
+  bool validateRoadScene(const Incident &, Tick) const;
+  bool validateCommunity(const Incident &, Tick) const;
+  bool communityReady(const Incident &, Tick) const;
+  bool onScene(const EntityId &, const EntityId &, Tick) const;
+  bool directingScene(const EntityId &, const EntityId &, Tick) const;
+  bool hasWorkingLights(const Officer &) const;
+  void pauseBeat(Officer &);
+  void resumeBreak(Officer &, Tick);
+  static bool reservesOfficer(const TrafficCase &);
+  bool eligibleHolder(const Investigation &, const EntityId &) const;
+  std::vector<std::pair<EntityId, EntityId>> expireOffers(Tick);
   bool validatePanicState() const;
   bool canDivert(const TrafficStop &, const Officer &, Tick) const;
   void finishStop(TrafficStop &, Tick, const EntityId &);
@@ -1003,6 +1481,33 @@ public:
   void subscribe(EventSink);
   SimulationSnapshot snapshot(Tick) const;
   bool restore(const SimulationSnapshot &);
+  void retainEvents(std::size_t limit);
+  EventReplay replayAfter(std::uint64_t cursor, const std::function<bool(const SimulationEvent &)> &permit) const;
+  bool movementFailed(const EntityId &call, const EntityId &actor, std::uint64_t generation,
+                      MovementFailure, Tick, unsigned retryLimit=2);
+  bool restoreMobility(const EntityId &actor, const EntityId &call, Tick);
+  bool writeDraft(const EntityId &officer, const EntityId &call, EntityId body, Tick);
+  bool resumeDraft(const EntityId &officer, Tick);
+  bool swapLegs(const EntityId &, const EntityId &, const std::vector<BeatLink> &, Tick);
+  bool publicMeeting(const EntityId &officer, const EntityId &point, Tick,
+                     EntityId call={}, EntityId anonymousConcern={});
+  bool reconcileKit(const EntityId &, const std::vector<EntityId> &returned, Tick);
+  bool requestRest(const EntityId &, Tick workload, Tick budget, Tick duration, Tick now);
+  std::optional<BeatPoint> directions(const EntityId &officer, Position visitor,
+      const std::vector<BeatPoint> &, const std::vector<BeatLink> &,
+      const std::vector<EntityId> &destinations, bool accessible) const;
+  bool correctLocation(const EntityId &, unsigned revision, Position, Tick);
+  bool readBackLocation(const EntityId &, const EntityId &, unsigned revision, Position, Tick);
+  bool linkDuplicate(const EntityId &primary, const EntityId &secondary, bool verifiedOverlap, Tick);
+  bool fileTrafficReport(const EntityId &archive, const EntityId &officer, TrafficReport);
+  std::optional<std::vector<EntityId>> exchangeCollision(const EntityId &, const EntityId &officer,
+      const EntityId &recipient, bool permitted, Tick);
+  bool staffPost(const EntityId &, const EntityId &lead, EntityId point, EntityId officer,
+                 bool accessible, Tick);
+  bool evacuationCheck(const EntityId &, const EntityId &officer, EntityId place,
+                       SceneWork::Evacuation, Tick);
+  bool deferWitness(const EntityId &visit,const EntityId &actor,EntityId followUp,
+                    Position privateLocation,Tick due,Tick now);
   bool addAgency(Agency);
   bool addOfficer(Officer);
   bool addIdentity(IdentityProfile);
@@ -1069,12 +1574,50 @@ public:
   bool confirmFalseAlarm(std::string_view callId, Tick now);
   bool openInvestigation(Investigation);
   bool recordWitness(EntityId, WitnessStatement);
+  bool scheduleCallback(const EntityId &caseId, SafeCallback, Tick);
+  bool answerCallback(const EntityId &, std::size_t index, bool delivered, Tick);
+  bool requestClarification(const EntityId &visit, std::size_t statement);
+  bool changeInterviewRole(const EntityId &visit, const EntityId &officer, InterviewRole, Tick);
+  bool confirmAccount(const EntityId &, std::size_t version, const EntityId &person, Readback, Tick);
+  bool disputedTimeline(const EntityId &) const;
+  bool offerLead(const EntityId &, CaseLead, Tick);
+  bool canvass(const EntityId &file, EntityId address, unsigned round, EntityId visit,
+               EntityId witness, Position, Tick due);
+  bool referCase(const EntityId &, const EntityId &officer, CaseManifest, Tick deadline);
+  bool returnExhibit(const EntityId &, const EntityId &item, const EntityId &holder,
+                     EntityId claimant, EntityId receipt, bool authorized, Tick);
+  bool addCount(const EntityId &, EntityId key, EntityId person, Tick);
+  bool decideCount(const EntityId &, const EntityId &key, CountDecision, bool authorized, Tick);
+  bool reopenCase(const EntityId &closed, EntityId review, EntityId newEvidence, bool authorized, Tick);
+  bool issueAppearance(const EntityId &, Appearance);
+  bool serveAppearance(const EntityId &, const EntityId &key, const EntityId &recipient, Tick);
+  bool attendAppearance(const EntityId &, const EntityId &key, const EntityId &person, Tick);
+  bool prepareTestimony(const EntityId &, const EntityId &key, const EntityId &officer,
+                        EntityId recall, EntityId recording, bool playbackConfirmed, Tick);
+  bool advanceLead(const EntityId &, const EntityId &key, const EntityId &investigator, LeadState, Tick);
+  bool requestPreservation(const EntityId &caseId, const EntityId &recording, Tick);
+  bool unavailableFootage(const EntityId &caseId, const EntityId &recording, EntityId reason, Tick);
   bool scheduleWitnessVisit(const EntityId &id, const EntityId &investigation,
                             const EntityId &witness, VisitPlace, Position, Tick due);
+  bool requestInterviewSupport(const EntityId &visit, const EntityId &officer,
+                               EntityId language, PromptMedium medium, Tick);
   std::optional<VisitOutcome> interviewWitness(const EntityId &visit, const EntityId &officer,
                                                 const WitnessContact &, Tick now);
   bool cancelWitnessVisit(const EntityId &visit, Tick now);
   bool addEvidence(EntityId, std::string, double = 1);
+  bool collectExhibit(const EntityId &caseId, Exhibit);
+  bool offerExhibit(const EntityId &caseId, const EntityId &item,
+                    const EntityId &from, const EntityId &to, Tick);
+  bool acceptExhibit(const EntityId &caseId, const EntityId &item,
+                     const EntityId &recipient, Tick offeredAt, Tick now);
+  bool acknowledgeAssignment(const EntityId &call, const EntityId &unit,
+                             Tick deadline, Tick now);
+  bool updateEta(const EntityId &call, const EntityId &unit, std::optional<Tick>, Tick now);
+  bool setConditions(const EntityId &, FieldConditions, std::optional<Tick> baseArrival, Tick);
+  bool updateStress(const EntityId &, double stimulus, double recoveryPerRestTick, Tick);
+  std::optional<PromptMedium> suggestedMedium(const EntityId &visit) const;
+  bool requestCare(const EntityId &call, const EntityId &officer, Tick);
+  bool acceptCare(const EntityId &call, const EntityId &medic, Tick);
   bool recordEncounter(EncounterMemory);
   std::vector<EncounterMemory> memoriesFor(std::string_view,
                                            std::string_view) const;
@@ -1087,6 +1630,83 @@ public:
   bool transmitRadio(RadioTransmission);
   const std::vector<RadioTransmission> &radioHistory() const { return radio_; }
   bool beginApprehension(HighRiskEncounter);
+  bool hearNeighbor(const EntityId &call, const EntityId &officer, const EntityId &speaker,
+                    const EntityId &other, std::string account, Tick);
+  bool offerMediation(const EntityId &, const EntityId &officer, std::string proposal, Tick);
+  bool answerMediation(const EntityId &, const EntityId &party, bool accepts, Tick);
+  bool checkWelfare(const EntityId &, const EntityId &officer, const EntityId &person,
+                    WelfareResult, Tick);
+  bool reportMissing(const EntityId &call, MissingReport, Position lastLocation, Tick);
+  bool alarmCallback(const EntityId &call, const EntityId &business, bool authorized,
+                     bool independentDanger, Tick);
+  bool reportProperty(const EntityId &call, const EntityId &officer, PropertyClaim);
+  std::optional<Disposition> assessNoise(const EntityId &, ConductReport, Tick observedAt, Tick now);
+  bool separateParty(const EntityId &, PartyAssessment);
+  std::optional<std::size_t> startAid(const EntityId &, const EntityId &, bool authorized, bool accessible, Tick);
+  bool finishAid(const EntityId &, const EntityId &, std::size_t attempt, bool stillSafe, bool completed, Tick);
+  bool transferFireLead(const EntityId &, const EntityId &officer, const EntityId &fire, EntityId route, Tick);
+  bool restrictPath(const EntityId &, const EntityId &officer, EntityId path, EntityId authority, Tick);
+  bool acceptGuard(const EntityId &, const EntityId &officer, Tick);
+  bool clearPath(const EntityId &, const EntityId &authority, const EntityId &path, Tick);
+  bool pathRestricted(const EntityId &path) const;
+  bool logAccess(const EntityId &, const EntityId &officer, EntityId visitor, bool entering, bool authorized, Tick);
+  bool connectNegotiator(const EntityId &, const EntityId &officer, unsigned previousChannel, Tick);
+  bool proposeCommitment(const EntityId &, const EntityId &, unsigned channel, EntityId terms, Tick);
+  bool answerCommitment(const EntityId &, const EntityId &, unsigned channel, bool confirmed, Tick);
+  bool endDialogue(const EntityId &, const EntityId &, unsigned channel, bool resolved, Tick);
+  std::optional<MissingReport> searchBrief(const EntityId &call, const EntityId &officer) const;
+  bool assignSearchArea(const EntityId &, const EntityId &lead, const EntityId &officer,
+                        EntityId area, Tick);
+  bool locatePerson(const EntityId &, const EntityId &officer, EntityId person,
+                    bool identityVerified, Tick);
+  bool closeSearch(const EntityId &, const EntityId &officer, EntityId recipient,
+                   bool releaseAuthorized, Tick);
+  bool proposePursuit(PursuitContext, Tick);
+  bool reviewPursuit(const EntityId &officer, const EntityId &supervisor,
+                     Tick proposedAt, PursuitReview, Tick now);
+  bool loseVehicle(const EntityId &call, const EntityId &radioRecipient,
+                   double signalQuality, Tick);
+  bool reacquireVehicle(const EntityId &, Position officer, const VehicleObservation &,
+                        const EntityId &plate, const VehicleDescription &, Tick);
+  bool assessRoadParty(const EntityId &, const EntityId &officer, RoadParty, Tick);
+  bool directTraffic(const EntityId &, const EntityId &officer, EntityId lane,
+                     EntityId allowedFlow, bool hostConflict, bool cleared, Tick);
+  std::optional<AssessmentOutcome> assessDriving(const EntityId &, const EntityId &officer,
+                                                 DrivingInquiry, Tick);
+  bool updatePullOver(const EntityId &, const EntityId &, PullOver, Tick);
+  bool checkDocuments(const EntityId &, const EntityId &, DocumentChecks, Tick);
+  bool deliverWarning(const EntityId &, const EntityId &, Tick);
+  bool deliverTicket(const EntityId &ticket, const EntityId &driver, Tick);
+  bool correctVenue(const EntityId &ticket, std::size_t previousRevision, EntityId venue, Tick);
+  bool prepareShift(const EntityId &, Tick);
+  bool brief(const EntityId &, DutyBulletin, Tick);
+  bool acknowledgeBrief(const EntityId &, const EntityId &, unsigned revision, Tick);
+  bool checkOutKit(const EntityId &, EntityId radio, EntityId camera, Tick);
+  bool inspectCruiser(const EntityId &, const EntityId &vehicle, bool roadworthy,
+                      bool lightsWorking, Tick);
+  bool startBeat(const EntityId &, bool driving, Tick);
+  bool finishShift(const EntityId &, Tick);
+  bool authorizeBreak(const EntityId &, const EntityId &cover, Tick now, Tick duration,
+                      unsigned recallSeverity = 6);
+  std::optional<PatrolLeg> routeBeat(const EntityId &, const std::vector<BeatPoint> &,
+                                    const std::vector<BeatLink> &, const EntityId &goal,
+                                    bool accessible, Tick);
+  bool reachCheckpoint(const EntityId &, std::uint64_t generation, Position, Tick);
+  std::optional<DetectionResult> observeActivity(const EntityId &, const EntityId &subject,
+                                                  ObservedActivity, double visibility, Tick);
+  EntityId sceneLead(const EntityId &) const;
+  bool requestRelief(const EntityId &call, const EntityId &outgoing, EntityId brief, Tick,
+                     EntityId targetAgency = {});
+  bool declineRelief(const EntityId &call, const EntityId &incoming, Tick requestedAt, Tick);
+  bool closeDeferredReport(const EntityId &unit, const EntityId &diversion,
+                           const EntityId &driver, Tick releasedAt, std::string reason, Tick);
+  bool acceptRelief(const EntityId &call, const EntityId &incoming, Tick requestedAt, Tick);
+  bool reviseCall(const EntityId &, unsigned revision, unsigned severity,
+                  bool injuryReported, Tick);
+  bool requestSpecialist(const EntityId &, const EntityId &requester, EntityId skill, Tick);
+  bool recallCall(const EntityId &, unsigned expectedRevision, Tick);
+  bool attendingCourt(const EntityId &officer) const;
+  bool confirmApprehensionExit(const EntityId &encounter, Tick now);
   bool endApprehension(const EntityId &encounter, Tick now);
   std::optional<ResponseDecision>
   updateApprehension(std::string_view, ComplianceSignal, bool, Tick);
@@ -1182,11 +1802,38 @@ public:
       const EntityId &driver, const EntityId &supervisor,
       std::string releaseReason, std::string basisForIntent, Tick now);
   bool beginCustody(CustodyRecord);
+  bool explainGrounds(const EntityId &person, EntityId grounds, Tick checkInterval, Tick now);
+  bool clarifyGrounds(const EntityId &, Understanding, Tick);
+  bool proposeSurrender(const EntityId &, EntityId terms, Tick);
+  bool answerSurrender(const EntityId &, const EntityId &terms, bool accepts, Tick);
+  bool handoffCustody(const EntityId &, const EntityId &outgoing, const EntityId &incoming, Tick);
+  bool verifyRestraint(const EntityId &, bool applied, bool fit, bool welfareConfirmed, Tick);
+  bool checkDetainee(const EntityId &, const EntityId &monitor, WelfareResponse, Tick);
+  bool reviseSearchPolicy(const EntityId &agency, unsigned revision, std::vector<EntityId> areas,
+                          std::vector<EntityId> exclusions, Tick);
+  bool inventoryProperty(const EntityId &, PropertyEntry, Tick);
+  bool offerReceipt(const EntityId &, std::size_t count, bool signedReceipt, Tick);
+  bool boardTransport(const EntityId &, const EntityId &vehicle, EntityId seat, bool secured, Tick);
+  bool disruptTransport(const EntityId &, const EntityId &vehicle, Tick);
+  bool acceptBooking(const EntityId &, EntityId facility, bool arrived, bool identityVerified,
+                     std::size_t itemCount, bool accepted, Tick);
+  bool submitCustodyReview(const EntityId &, EntityId supervisor, EntityId recording,
+                           EntityId missingReason, Tick);
+  bool decideCustodyReview(const EntityId &, const EntityId &supervisor, EntityId finding, Tick);
+  // Trusted migration and host reconciliation only. Never expose to clients.
+  bool importCustody(CustodyRecord);
   const auto &stopHistory() const { return history_; }
   const auto &trafficCases() const { return trafficCases_; }
   bool recordTrafficAction(const EntityId &caseId, const EntityId &driver,
                            const EntityId &officer, TrafficAction, std::string grounds, Tick,
-                           Credits fine = 0);
+                           Credits fine = 0, std::optional<TicketTerms> terms = {});
+  bool contestTicket(const EntityId& id,const EntityId& driver,Tick now,Tick date);
+  bool rescheduleHearing(const EntityId& id,Tick now,Tick date,std::string reason,bool summonOfficer);
+  bool checkInCourt(const EntityId& id,const EntityId& person,Tick now);
+  bool giveTestimony(const EntityId& id,const EntityId& person,std::string account,Tick now);
+  bool decideTicket(const EntityId& id,TrafficCaseState decision,std::string ruling,Tick now);
+  void processCourtDeadlines(Tick now,Tick reminderWindow);
+  std::vector<EntityId> courtCalendar(const EntityId& person) const;
   bool openFineAccount(const EntityId &driver, Credits openingBalance);
   std::optional<Credits> fineBalance(const EntityId &driver) const;
   bool payFine(const EntityId &driver, const EntityId &caseId, EntityId receipt,
@@ -1208,8 +1855,10 @@ public:
                            std::string notes, Tick);
   bool transitionCustody(std::string_view, CustodyState, Tick);
   void tick(Tick);
+  Tick advanceThrough(Tick lastProcessed, Tick through, std::size_t tickBudget);
   const auto &investigations() const { return v_; }
   const auto &custodyRecords() const { return c_; }
+  const auto &releasedEpisodes() const { return releasedEpisodes_; }
   const auto &trafficStops() const { return t_; }
   const auto &vehicles() const { return vehicle_; }
   const auto &grapplerSessions() const { return grappler_; }

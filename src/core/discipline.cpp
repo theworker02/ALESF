@@ -89,6 +89,8 @@ bool Simulation::canStandDown(const Officer &u, Tick now) const {
   return true;
 }
 void Simulation::standDown(Officer &u, Tick now) {
+  pauseBeat(u);
+  u.proposal.reset();
   if (u.state == UnitState::Available)
     u.resumeAfterRestriction = true;
   u.state = UnitState::OffDuty;

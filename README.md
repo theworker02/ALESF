@@ -1,5 +1,13 @@
 # ALESF: CivicSentinel
 
+[Officer behavior progress](docs/OFFICER_BEHAVIOR_PROGRESS.md) now covers SDK paths for all 112 audited items. The [v24 integration guide](docs/OFFICER_CONTINUITY.md) explains scene coordination, investigation follow-up, custody, courts and interrupted actions. The [CSV tracker](docs/OFFICER_BEHAVIOR_AUDIT.csv) preserves the baseline and links each new row to source and tests. Host-game verification remains separate.
+
+[Traffic court](docs/TRAFFIC_COURT.md) connects roadside tickets and court summonses to calendars, officer testimony, payments, hearings and dismissals. Run `bin/traffic_court.exe` to try the three routes.
+
+[Field motion playback](docs/FIELD_MOTION.md) includes three conversation layers retargeted from recorded movement, a Godot rig viewer and a timestamped departure regression test.
+
+[Pedestrian encounters](docs/PEDESTRIAN_STOPS.md) adds 25 behaviors for voluntary interviews, investigative stops and protective checks. Individual officer knowledge, safety grounds and explicit release govern each interaction.
+
 [Routine traffic stops](docs/ROUTINE_STOPS.md) adds 25 event-driven behaviors for approach selection, driver communication, document handling, warnings, citations and safe reentry. The same officer runtime drives skeletal poses, IK and offline voice.
 
 [Officer motion and offline speech](docs/MOTION_VOICE.md) covers the C++20 frame API, embedded ozz runtime, optional sherpa-onnx CPU provider, audio routing and integration test. Use the [authoring instructions](docs/BEHAVIOR_AUTHORING.md) for new catalog entries.

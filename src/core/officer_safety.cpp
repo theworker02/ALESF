@@ -50,8 +50,10 @@ void Simulation::advanceStatusChecks(Tick now) {
     check.since = now;
     if (check.attempts < call.safety.attempts) {
       ++check.attempts;
+      const auto &recipient = check.attempts > 1 && !call.safety.fallbackRecipient.empty()
+                                ? call.safety.fallbackRecipient : call.safety.radioRecipient;
       emit({SimulationEventKind::StatusCheckRequested, now, call.id, id,
-            "status request " + std::to_string(check.attempts)});
+            "status request " + std::to_string(check.attempts) + " via " + recipient});
     } else {
       check.overdue = true;
       redispatch = true;
@@ -72,7 +74,8 @@ bool Simulation::confirmStatus(const EntityId &incidentId,
   auto &call = i_.at(incidentId);
   auto &check = o_.at(officerId).response->check;
   if (!check.attempts || now < check.since ||
-      recipient != call.safety.radioRecipient)
+      (recipient != call.safety.radioRecipient &&
+       (check.attempts < 2 || recipient != call.safety.fallbackRecipient)))
     return false;
   check = StatusCheck{now};
   if ((!call.coverRequested && !call.safety.requirePair) ||

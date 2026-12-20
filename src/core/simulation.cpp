@@ -6,6 +6,9 @@ namespace {
 double cl(double x) { return std::clamp(x, 0., 1.); }
 bool validSafety(const Incident &call, const std::unordered_map<EntityId, Officer> &units) {
   const auto &policy = call.safety;
+  if (!policy.fallbackRecipient.empty() &&
+      (!policy.interval || policy.attempts < 2 || !units.contains(policy.fallbackRecipient) ||
+       policy.radioRecipient == policy.fallbackRecipient)) return false;
   if (!call.requiresPolice && (policy.requirePair || policy.interval ||
                               call.coverRequested || call.waitingForCover))
     return false;
@@ -29,6 +32,11 @@ InMemoryPersistence::encountersFor(std::string_view o,
   return r;
 }
 void Simulation::emit(SimulationEvent event) {
+  event.sequence=++cursor_;
+  if(historyLimit_) {
+    journal_.push_back(event);
+    if(journal_.size()>historyLimit_)journal_.pop_front();
+  }
   for (const auto &sink : sinks_)
     sink(event);
 }
@@ -39,6 +47,10 @@ void Simulation::subscribe(EventSink sink) {
 SimulationSnapshot Simulation::snapshot(Tick now) const {
   SimulationSnapshot x;
   x.capturedAt = now;
+  x.cursor=cursor_;
+  x.memories=memoryBranch_ ? memoryBranch_ : p_.checkpoint();
+  if (x.memories)
+    std::erase_if(*x.memories,[&](const auto &m){return m.recordedAt>now;});
   x.policy = policy_;
   x.referrals = referrals_;
   x.recordings = recordings_;
@@ -48,6 +60,7 @@ SimulationSnapshot Simulation::snapshot(Tick now) const {
   x.trafficCases = trafficCases_;
   x.openingBalances = balances_;
   x.cityCameras = cameras_;
+  x.releasedEpisodes = releasedEpisodes_;
   for (const auto &[_, business] : businesses_)
     x.businesses.push_back(business);
   for (auto &[_, v] : a_)
@@ -77,9 +90,19 @@ SimulationSnapshot Simulation::snapshot(Tick now) const {
   return x;
 }
 bool Simulation::restore(const SimulationSnapshot &x) {
+  if(x.cursor==std::numeric_limits<std::uint64_t>::max())return false;
   Simulation next(p_);
   if (!next.loadSnapshot(x))
     return false;
+  if(x.memories)for(const auto &m:*x.memories)
+    if(m.officerId.empty()||m.civilianId.empty()||m.recordedAt>x.capturedAt||
+       !std::isfinite(m.trustDelta)||std::abs(m.trustDelta)>1.)return false;
+  memoryBranch_=x.memories;
+  legacyCutoff_=x.capturedAt;
+  newMemories_.clear();
+  journal_.clear();
+  // A timeline change invalidates prior live cursors even when tick values coincide.
+  cursor_=std::max(cursor_,x.cursor)+1;
   // Providers and event subscriptions belong to the running host.
   policy_ = next.policy_;
   a_.swap(next.a_);
@@ -87,6 +110,7 @@ bool Simulation::restore(const SimulationSnapshot &x) {
   i_.swap(next.i_);
   v_.swap(next.v_);
   c_.swap(next.c_);
+  releasedEpisodes_.swap(next.releasedEpisodes_);
   t_.swap(next.t_);
   businesses_.swap(next.businesses_);
   referrals_.swap(next.referrals_);
@@ -131,6 +155,26 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
   std::unordered_set<EntityId> assigned, calls;
   std::unordered_map<EntityId, EntityId> disabledVehicles;
   for (const auto &call : x.incidents) {
+    if (x.version < 22 && (call.acknowledgmentWindow || !call.careRequestedBy.empty()))
+      return false;
+    if (call.careRequestedBy.empty()) {
+      if (!call.careAcceptedBy.empty() || call.careUpdatedAt) return false;
+    } else {
+      if (!call.requiresMedical || !of.contains(call.careRequestedBy) ||
+          ag.at(of.at(call.careRequestedBy).agencyId).service != Service::Police ||
+          call.careUpdatedAt < call.reportedAt || call.careUpdatedAt > x.capturedAt)
+        return false;
+      if (call.careAcceptedBy.empty()) {
+        if (call.state == IncidentState::Resolved) return false;
+      } else {
+        if (!of.contains(call.careAcceptedBy)) return false;
+        const auto &medic = of.at(call.careAcceptedBy);
+        if (ag.at(medic.agencyId).service != Service::Medical ||
+            (call.state != IncidentState::Resolved &&
+             (!medic.response || medic.response->incidentId != call.id ||
+              medic.response->phase != ResponsePhase::OnScene))) return false;
+      }
+    }
     if (call.id.empty() || !calls.insert(call.id).second || !validSafety(call, of))
       return false;
     if (call.kind == IncidentKind::OfficerDown &&
@@ -159,6 +203,14 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
           (route->phase == ResponsePhase::Delayed && route->blockedUntil <= route->updatedAt))
         return false;
       const auto &check = route->check;
+      if (route->offerDeadline &&
+          (!call.acknowledgmentWindow || route->phase != ResponsePhase::EnRoute ||
+           route->offerDeadline <= route->updatedAt ||
+           route->offerDeadline - route->updatedAt != call.acknowledgmentWindow))
+        return false;
+      if (route->eta && (x.version < 22 || route->offerDeadline ||
+          route->phase == ResponsePhase::OnScene || *route->eta < route->updatedAt ||
+          *route->eta < route->blockedUntil)) return false;
       if (check.attempts > call.safety.attempts ||
           (check.overdue && (!check.attempts || check.attempts != call.safety.attempts)) ||
           ((check.attempts || check.since) &&
@@ -220,6 +272,9 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
     i_.emplace(value.id, std::move(value));
   }
   for (auto value : x.investigations) {
+    if ((x.version < 22 && !value.exhibits.empty()) ||
+        !validateExhibits(value, x.capturedAt) || !validateFollowUp(value,x.capturedAt) ||
+        (x.version < 24 && (!value.callbacks.empty() || !value.leads.empty()))) return false;
     if (value.id.empty() || v_.contains(value.id) ||
         !a_.contains(value.agencyId))
       return false;
@@ -227,10 +282,23 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
   }
   for (auto value : x.custody) {
     if (value.civilianId.empty() || c_.contains(value.civilianId) ||
+        value.state < CustodyState::Contact || value.state > CustodyState::Released ||
         !o_.contains(value.officerId) || !i_.contains(value.incidentId))
       return false;
     c_.emplace(value.civilianId, std::move(value));
   }
+  std::unordered_map<EntityId, std::unordered_set<EntityId>> episodes;
+  for (const auto &prior : x.releasedEpisodes) {
+    auto current = c_.find(prior.civilianId);
+    if (x.version < 22 || current == c_.end() || prior.state != CustodyState::Released ||
+        !o_.contains(prior.officerId) || !i_.contains(prior.incidentId) ||
+        !prior.warrantId.empty() || !prior.reviewCaseId.empty() ||
+        !prior.trafficArrestId.empty() || prior.updatedAt > current->second.updatedAt ||
+        prior.incidentId == current->second.incidentId ||
+        !episodes[prior.civilianId].insert(prior.incidentId).second)
+      return false;
+  }
+  releasedEpisodes_ = x.releasedEpisodes;
   for (auto value : x.trafficStops) {
     if (value.civilianId.empty() || t_.contains(value.civilianId) ||
         !o_.contains(value.officerId) || value.vehicleId.empty())
@@ -264,6 +332,10 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
     radio_.push_back(std::move(value));
   }
   for (auto value : x.apprehensions) {
+    if ((x.version < 22 && (value.activeAttack || value.attackGeneration)) ||
+        (value.activeAttack && (!value.attackGeneration || !value.immediateDanger ||
+                                value.state != ApprehensionState::Commands)))
+      return false;
     if (value.id.empty() || h_.contains(value.id) ||
         !o_.contains(value.officerId) || !i_.contains(value.incidentId))
       return false;
@@ -310,11 +382,17 @@ bool Simulation::loadSnapshot(const SimulationSnapshot &x) {
   history_ = x.stopHistory;
   patterns_ = x.patternReviews;
   trafficCases_ = x.trafficCases;
+  if(x.version<21)
+    for(const auto& [_,entry]:trafficCases_)if(entry.court)return false;
   balances_ = x.openingBalances;
   cameras_ = x.cityCameras;
   for (const auto &[_, call] : i_)
-    if (!validateVisit(call))
+    if (!validateWork(call,x.capturedAt) || (x.version < 24 && (call.work || call.conflictingAlarmReport)) ||
+        !validateVisit(call,x.capturedAt) || !validateCommunity(call,x.capturedAt) ||
+        (x.version < 23 && (call.mediation || !call.welfare.empty() || call.search ||
+                            call.kind == IncidentKind::WelfareCheck)))
       return false;
+  if (!validatePatrol(x) || !validateRoadside(x) || !validateProcedures(x.capturedAt) || !validateService(x.capturedAt) || !validateProceedings(x.capturedAt)) return false;
   if (!validateHistory() || !validateRemedies() || !validatePayments() || !validateCameras() || !validateAlerts() || !validateFollows())
     return false;
   return validatePanicState() && validateReviews() && validateMedia() && validateDiscipline() && validateAudits();
@@ -329,13 +407,16 @@ bool Simulation::addAgency(Agency x) {
   return true;
 }
 bool Simulation::addOfficer(Officer x) {
+  if (x.pedestrian || x.contactGeneration || x.state == UnitState::PedestrianStop ||
+      x.patrol || x.proposal || x.legGeneration || !x.deferredReports.empty() || x.state == UnitState::Preparing ||
+      x.state == UnitState::OnBreak) return false;
   if (x.id.empty() || o_.contains(x.id) || !a_.contains(x.agencyId) ||
       x.restricted() || x.resumeAfterRestriction || !x.discipline.empty() ||
       !x.layoffs.empty() || !x.coverSuspicion.empty() ||
       x.response || !x.awaitingRecovery.empty() || !x.distressId.empty() ||
       x.state == UnitState::TrafficStop || x.activity != DutyActivity::Patrol ||
       !x.recordingId.empty() || x.recordingSince || x.autoRecording ||
-      !x.pursuitIncident.empty() || x.pursuitStarted ||
+      !x.pursuitIncident.empty() || x.pursuitStarted || x.pursuitGeneration ||
       x.resumePatrolAt || x.rank < PoliceRank::Trainee || x.rank > PoliceRank::Chief ||
       bool(x.personality.idleInterval) != bool(x.personality.idleDuration))
     return false;
@@ -369,6 +450,11 @@ bool Simulation::setEmergencyLights(std::string_view actor,
                                     std::string_view vehicle, bool enabled,
                                     Tick now) {
   auto it = vehicle_.find(std::string(vehicle));
+  if (enabled && o_.contains(std::string(actor))) {
+    const auto &unit = o_.at(std::string(actor));
+    if (unit.patrol && unit.patrol->vehicle == vehicle && !unit.patrol->lightsWorking)
+      return false;
+  }
   if (auto u=o_.find(std::string(actor)); u!=o_.end() && u->second.restricted())
     return false;
   if (it == vehicle_.end() || !it->second.emergencyCompatible ||
@@ -485,6 +571,16 @@ ComplianceDecision Simulation::evaluateCompliance(AuthorityContext x) const {
           cl(score)};
 }
 bool Simulation::reportIncident(Incident x) {
+  if (!x.duplicateOf.empty() || !x.anonymousConcern.empty() || x.locationVersion || x.locationAt) return false;
+  if (x.work || x.conflictingAlarmReport || x.mediation || !x.welfare.empty() || x.search || x.kind == IncidentKind::MissingPerson ||
+      (x.kind == IncidentKind::WelfareCheck && (!x.requiresPolice || x.state != IncidentState::Reported)))
+    return false;
+  if (x.road || !x.reliefAgency.empty() || !x.acceptedLead.empty() ||
+      x.revision || x.revisedAt || x.reliefAt || !x.reliefFor.empty() ||
+      !x.reliefBrief.empty() || !x.specialist.empty() ||
+      (x.requiresLights && !x.requiresPolice)) return false;
+  if (!x.careRequestedBy.empty() || !x.careAcceptedBy.empty() || x.careUpdatedAt)
+    return false;
   if (x.follow || !x.flights.empty() || x.visit || x.kind == IncidentKind::WitnessVisit) return false;
   if (!x.warrantId.empty() || !x.reviewCaseId.empty()) {
     if (x.state!=IncidentState::Reported || !eligibleForWarrant(x,{}) ||
@@ -510,6 +606,7 @@ bool Simulation::reportIncident(Incident x) {
   return true;
 }
 bool Simulation::openInvestigation(Investigation x) {
+  if (x.proceedings || !x.exhibits.empty() || !x.leads.empty() || !x.callbacks.empty()) return false;
   if (x.id.empty() || v_.contains(x.id) || !a_.contains(x.agencyId) ||
       std::any_of(audits_.begin(), audits_.end(),
                   [&](const auto &a) { return a.id == x.id; }))
@@ -521,17 +618,32 @@ bool Simulation::recordWitness(EntityId id, WitnessStatement s) {
   auto it = v_.find(id);
   if (it == v_.end() || s.witnessId.empty() || !std::isfinite(s.reliability))
     return false;
+  auto &file=it->second;
+  if (s.readback!=Readback::Pending || s.confirmedAt ||
+      (s.observedAt && *s.observedAt>s.recordedAt)) return false;
+  std::optional<std::size_t> prior;
+  for (auto n=file.witnesses.size(); n>0; --n)
+    if (file.witnesses[n-1].witnessId==s.witnessId) {prior=n-1;break;}
+  if ((s.previous && s.previous!=prior) || (prior &&
+      std::max(file.witnesses[*prior].recordedAt,file.witnesses[*prior].confirmedAt)>s.recordedAt))
+    return false;
+  s.previous=prior;
   s.reliability = cl(s.reliability);
   it->second.witnesses.push_back(s);
   double z = 0;
-  // Keep the complete account history but count each witness only once.
-  std::unordered_set<EntityId> sources;
+  // Keep only the latest version per speaker, then count each origin once.
+  std::unordered_set<EntityId> sources, speakers;
   for (auto w = it->second.witnesses.rbegin(); w != it->second.witnesses.rend(); ++w)
-    if (sources.insert(w->witnessId).second)
+    if (speakers.insert(w->witnessId).second &&
+        sources.insert(w->originalSource.empty()?w->witnessId:w->originalSource).second)
       z += w->reliability;
   it->second.leadConfidence =
       cl((z + it->second.evidence.size()) /
          (sources.size() + it->second.evidence.size()));
+  emit({SimulationEventKind::ReadbackRequested,s.recordedAt,id,s.witnessId,
+        std::to_string(file.witnesses.size()-1)});
+  if (s.observedAt && disputedTimeline(id))
+    emit({SimulationEventKind::CorroborationRequested,s.recordedAt,id,{},"timeline disputed"});
   return true;
 }
 bool Simulation::addEvidence(EntityId id, std::string e, double r) {
@@ -543,15 +655,24 @@ bool Simulation::addEvidence(EntityId id, std::string e, double r) {
   return true;
 }
 bool Simulation::recordEncounter(EncounterMemory m) {
-  if (!o_.contains(m.officerId) || m.civilianId.empty())
+  if (!o_.contains(m.officerId) || m.civilianId.empty() || !std::isfinite(m.trustDelta))
     return false;
   m.trustDelta = std::clamp(m.trustDelta, -1., 1.);
   p_.saveEncounter(m);
+  if(memoryBranch_)memoryBranch_->push_back(m);
+  else if(legacyCutoff_ && m.recordedAt>*legacyCutoff_)newMemories_.push_back(m);
   return true;
 }
 std::vector<EncounterMemory> Simulation::memoriesFor(std::string_view x,
                                                      std::string_view y) const {
-  return p_.encountersFor(x, y);
+  std::vector<EncounterMemory> result;
+  if(!memoryBranch_){
+    result=p_.encountersFor(x,y);
+    if(legacyCutoff_)std::erase_if(result,[&](const auto &m){return m.recordedAt>*legacyCutoff_;});
+  }
+  for(const auto &m:memoryBranch_?*memoryBranch_:newMemories_)
+    if(m.officerId==x&&m.civilianId==y)result.push_back(m);
+  return result;
 }
 void Simulation::setPolicy(Policy x) {
   x.reasonableSuspicion = cl(x.reasonableSuspicion);
@@ -649,6 +770,8 @@ bool Simulation::transmitRadio(RadioTransmission x) {
   return true;
 }
 bool Simulation::beginApprehension(HighRiskEncounter x) {
+  if (x.activeAttack || x.attackGeneration || attendingCourt(x.officerId))
+    return false;
   if (x.id.empty() || h_.contains(x.id) || !o_.contains(x.officerId) ||
       o_.at(x.officerId).restricted() ||
       x.subjectId.empty() || !i_.contains(x.incidentId) ||
@@ -670,12 +793,16 @@ std::optional<ResponseDecision>
 Simulation::updateApprehension(std::string_view id, ComplianceSignal signal,
                                EncounterThreat threat, Tick now) {
   auto it = h_.find(std::string(id));
-  if (it == h_.end() || it->second.state == ApprehensionState::Resolved ||
+  if ((threat.observedAt && *threat.observedAt != now) ||
+      it == h_.end() || it->second.state == ApprehensionState::Resolved ||
       now < it->second.updatedAt)
     return std::nullopt;
   auto &x = it->second;
   x.compliance = signal;
   x.immediateDanger = threat.officerAttacked || threat.activeThreatToOthers;
+  if (threat.officerAttacked && !x.activeAttack)
+    ++x.attackGeneration;
+  x.activeAttack = threat.officerAttacked;
   x.updatedAt = now;
   ResponseDecision d;
   if (threat.officerAttacked) {
@@ -687,9 +814,8 @@ Simulation::updateApprehension(std::string_view id, ComplianceSignal signal,
     d = {ResponseState::ArmedContainment, AnimationCue::EmergencyResponse, true,
          false};
   } else if (signal == ComplianceSignal::Surrendering) {
-    x.state = x.state == ApprehensionState::ControlledExit
-                  ? ApprehensionState::Restraint
-                  : ApprehensionState::ControlledExit;
+    if (x.state != ApprehensionState::Restraint)
+      x.state = ApprehensionState::ControlledExit;
     d = {x.state == ApprehensionState::Restraint
              ? ResponseState::PhysicalRestraint
              : ResponseState::VerbalDirection,
@@ -706,6 +832,19 @@ Simulation::updateApprehension(std::string_view id, ComplianceSignal signal,
   emit({SimulationEventKind::ApprehensionUpdated, now, x.id, x.subjectId,
         "compliance updated"});
   return d;
+}
+bool Simulation::confirmApprehensionExit(const EntityId &id, Tick now) {
+  auto it = h_.find(id);
+  if (it == h_.end() || it->second.state != ApprehensionState::ControlledExit ||
+      it->second.updatedAt > now || it->second.immediateDanger ||
+      it->second.compliance != ComplianceSignal::Surrendering)
+    return false;
+  auto &x = it->second;
+  x.state = ApprehensionState::Restraint;
+  x.updatedAt = now;
+  emit({SimulationEventKind::ApprehensionUpdated, now, id, x.subjectId,
+        "exit confirmed, awaiting restraint confirmation"});
+  return true;
 }
 PursuitDecision Simulation::planPursuit(const PursuitContext &context) const {
   PursuitDecision decision;
@@ -771,6 +910,15 @@ std::optional<Incident> Simulation::reportTrafficObservation(EntityId id,
                   med};
 }
 std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
+  const auto expired = expireOffers(now);
+  expireContacts(now);
+  std::unordered_set<EntityId> inCourt;
+  for(const auto &[_,f]:v_)if(f.proceedings&&f.state!=IncidentState::Resolved)
+    for(const auto &a:f.proceedings->appearances)
+      if(a.role==AppearanceRole::Officer&&a.attended&&!a.released)inCourt.insert(a.person);
+  for (const auto &[_, c] : trafficCases_)
+    if (reservesOfficer(c))
+      inCourt.insert(c.officerId);
   expireFollows(now);
   std::vector<DispatchAssignment> r;
   std::unordered_map<EntityId, TrafficStop *> stops;
@@ -779,7 +927,7 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
       stops.emplace(stop.officerId, &stop);
   std::vector<Incident *> queue;
   for (auto &[_, call] : i_)
-    if (call.state != IncidentState::Resolved && call.reportedAt <= now)
+    if (call.duplicateOf.empty() && call.state != IncidentState::Resolved && call.reportedAt <= now)
       queue.push_back(&call);
   std::sort(queue.begin(), queue.end(), [](const Incident *a, const Incident *b) {
     if (a->severity != b->severity) return a->severity > b->severity;
@@ -792,18 +940,29 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
   });
   for (auto *call : queue) {
     auto &in = *call;
+    if (in.acknowledgmentWindow > std::numeric_limits<Tick>::max() - now)
+      continue;
     if (in.state == IncidentState::Resolved)
       continue;
     const auto &id = in.id;
     // Fill command first, then release any open backup slot independently.
     // A lone supervisor can lead, but cannot also count as backup.
     const bool down = in.kind == IncidentKind::OfficerDown;
-    struct Slot { Service service; bool command = false; };
-    for (const auto [service, command] :
-         {Slot{Service::Police, true}, Slot{Service::Police}, Slot{Service::Fire},
+    struct Slot { Service service; bool command = false, specialist = false; };
+    for (const auto [service, command, specialist] :
+         {Slot{Service::Police, true}, Slot{Service::Police}, Slot{Service::Police,false,true}, Slot{Service::Fire},
           Slot{Service::Medical}, Slot{Service::Towing}}) {
-      if ((command && !down) || !match(in, service))
+      if ((command && !down) || (specialist && in.specialist.empty()) || !match(in, service))
         continue;
+      auto qualifies = [&](const Officer &unit) {
+        return std::find(unit.qualifications.begin(),unit.qualifications.end(),
+                         in.specialist) != unit.qualifications.end();
+      };
+      if (specialist && std::any_of(in.assignedOfficerIds.begin(), in.assignedOfficerIds.end(),
+          [&](const auto &key) {
+            const auto &unit = o_.at(key);
+            return a_.at(unit.agencyId).service == Service::Police && qualifies(unit);
+          })) continue;
       unsigned covered = 0;
       bool hasSupervisor = false;
       unsigned overdue = 0;
@@ -822,9 +981,17 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
       const bool distress = in.kind == IncidentKind::OfficerDistress && service == Service::Police;
       const bool flight = in.follow && std::any_of(in.flights.begin(), in.flights.end(),
           [](const auto &f) { return f.state == FlightState::Reported || f.state == FlightState::Pursuing; });
-      const unsigned required = flight ? 3u : command ? covered + 1 :
+      unsigned required = specialist ? covered + 1 : flight ? 3u : command ? covered + 1 :
           std::max(pair || distress || (down && service == Service::Police && hasSupervisor)
                      ? 2u : 1u, overdue + 1);
+      if (!specialist && service == Service::Police && !in.reliefFor.empty()) {
+        ++required;
+        const bool hasRelief = std::any_of(in.assignedOfficerIds.begin(),in.assignedOfficerIds.end(),
+            [&](const auto &key) {
+              return key != in.reliefFor && o_.at(key).agencyId == in.reliefAgency;
+            });
+        if (!hasRelief) required = std::max(required,covered+1);
+      }
       if (covered >= required)
         continue;
       auto count = required - covered;
@@ -835,8 +1002,17 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
         TrafficStop *stop{};
       };
       // A split response can require a third patrol officer.
-      Candidate candidates[3]{};
+      std::vector<Candidate> candidates(count);
       for (auto &[_, u] : o_) {
+        if (!u.unavailableFor.empty() || (u.draft && u.draft->updated>now) ||
+            inCourt.contains(u.id) || (specialist && !qualifies(u)) ||
+            (!in.reliefFor.empty() && !specialist && service == Service::Police &&
+             u.agencyId != in.reliefAgency) ||
+            (service == Service::Police && in.requiresLights && !hasWorkingLights(u)) ||
+            (u.patrol && now < u.patrol->updatedAt)) continue;
+        if (!expired.empty() && std::binary_search(expired.begin(), expired.end(),
+                                                   std::pair{id, u.id}))
+          continue;
         if ((in.visit && (u.agencyId != v_.at(in.visit->investigation).agencyId ||
                           u.id == in.visit->witness || cameraNeeded(u) || u.restricted())) ||
             (in.follow && (!u.hasVehicle || cameraNeeded(u))) ||
@@ -846,7 +1022,8 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
             (command && !u.canSupervise()) ||
             (u.activity == DutyActivity::NeglectingDuty && now < u.resumePatrolAt &&
              in.severity < 4) ||
-            (in.safety.interval && u.id == in.safety.radioRecipient) ||
+            (in.safety.interval && (u.id == in.safety.radioRecipient ||
+                                    u.id == in.safety.fallbackRecipient)) ||
             (service == Service::Towing && !u.hasVehicle))
           continue;
         auto ag = a_.find(u.agencyId);
@@ -854,11 +1031,14 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
           continue;
         TrafficStop *stop = nullptr;
         if (auto found = stops.find(u.id); found != stops.end()) {
+          if (in.acknowledgmentWindow) continue; // Do not end a stop on an unaccepted offer.
           stop = found->second;
           if (in.severity < ag->second.policy.stopDiversionSeverity ||
               !canDivert(*stop, u, now))
             continue;
-        } else if (u.state != UnitState::Available)
+        } else if (u.state != UnitState::Available &&
+                   !(u.state == UnitState::OnBreak && u.patrol &&
+                     (now >= u.patrol->breakUntil || in.severity >= u.patrol->recallSeverity)))
           continue;
         bool local = ag->second.jurisdiction.contains(in.position);
         if (!local && !ag->second.policy.permitsMutualAid)
@@ -885,7 +1065,7 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
       if ((distress || flight) && count == 2 && !candidates[1].unit && candidates[0].unit)
         count = 1;
       if (!candidates[count - 1].unit) {
-        if (pair && !in.waitingForCover) {
+        if (pair && !specialist && !in.waitingForCover) {
           in.waitingForCover = true;
           emit({SimulationEventKind::CoverUnavailable, now, id, {}, "waiting for a second unit"});
         }
@@ -898,15 +1078,30 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
           finishStop(*choice.stop, now, id);
           stops.erase(best.id);
         }
+        if (best.state == UnitState::OnBreak) resumeBreak(best, now);
+        pauseBeat(best);
+        ++best.movementGeneration;
+        if(best.draft && best.draft->state==DraftState::Editing){
+          best.draft->state=DraftState::Paused;
+          best.draft->updated=now;
+          ++best.draft->generation;
+          emit({SimulationEventKind::DraftPaused,now,best.draft->incident,best.id,id});
+        }
+        best.proposal.reset();
         best.state = UnitState::Assigned;
         best.activity = DutyActivity::Patrol;
         best.resumePatrolAt = 0;
         best.response = ResponseProgress{id, ResponsePhase::EnRoute, now};
+        best.response->locationVersion=in.locationVersion;
+        best.response->destination=in.position;
+        if (in.acknowledgmentWindow)
+          best.response->offerDeadline = now + in.acknowledgmentWindow;
         in.state = IncidentState::Active;
         in.assignedOfficerIds.push_back(best.id);
-        r.push_back({id, best.id, choice.score, choice.mutualAid, choice.travelCost});
+        r.push_back({id, best.id, choice.score, choice.mutualAid, choice.travelCost,
+                     best.response->offerDeadline});
       }
-      if (pair) {
+      if (pair && !specialist) {
         in.waitingForCover = false;
         emit({SimulationEventKind::CoverAssigned, now, id, candidates[count-1].unit->id,
               overdue ? "welfare response assigned" :
@@ -915,7 +1110,8 @@ std::vector<DispatchAssignment> Simulation::dispatch(Tick now) {
     }
   }
   for (const auto &assignment : r)
-    emit({SimulationEventKind::DispatchAssigned, now, assignment.incidentId,
+    emit({assignment.offerDeadline ? SimulationEventKind::AssignmentOffered
+                                   : SimulationEventKind::DispatchAssigned, now, assignment.incidentId,
           assignment.officerId, assignment.mutualAid ? "mutual aid" : "local response"});
   return r;
 }
@@ -1000,6 +1196,9 @@ bool Simulation::startTrafficStop(TrafficStop x, bool deferDocuments) {
   return true;
 }
 bool Simulation::canStartStop(const TrafficStop &x) const {
+  if (x.roadside.source && !x.roadside.source->validAt(x.updatedAt)) return false;
+  if (x.roadside.warningAt || x.roadside.pullOver || x.roadside.checks) return false;
+  if (attendingCourt(x.officerId)) return false;
   if (x.civilianId.empty() || !o_.contains(x.officerId) || x.vehicleId.empty() ||
       x.ended || x.review || !x.trafficCaseIds.empty() ||
       x.civilianId == x.officerId || x.statedReason.size() > 4096 ||
@@ -1007,7 +1206,8 @@ bool Simulation::canStartStop(const TrafficStop &x) const {
       !x.supervisorId.empty() || !x.divertedTo.empty())
     return false;
   auto &unit = o_.at(x.officerId);
-  if ((unit.response && i_.at(unit.response->incidentId).visit) ||
+  if ((unit.response && (unit.response->offerDeadline ||
+                         i_.at(unit.response->incidentId).visit)) ||
       a_.at(unit.agencyId).service != Service::Police || !unit.distressId.empty() ||
       (unit.state != UnitState::Available && !unit.response) ||
       (unit.response && unit.response->updatedAt > x.updatedAt))
@@ -1022,6 +1222,7 @@ void Simulation::activateStop(TrafficStop x, bool deferDocuments) {
   auto &unit = o_.at(x.officerId);
   if (!unit.response)
     unit.state = UnitState::TrafficStop;
+  pauseBeat(unit);
   unit.activity = DutyActivity::Patrol;
   unit.resumePatrolAt = 0;
   x.documents = deferDocuments ? DocumentStatus::NotRequested : DocumentStatus::Requested;
@@ -1045,6 +1246,7 @@ bool Simulation::requestStopDocuments(const EntityId& driver,const EntityId& lea
   if(it==t_.end()||it->second.ended||it->second.officerId!=lead||it->second.updatedAt>now)return false;
   if(auto& response=o_.at(lead).response;response&&i_.at(response->incidentId).follow)return false;
   it->second.documents=DocumentStatus::Requested;
+  it->second.roadside.checks.reset();
   it->second.updatedAt=now;
   return true;
 }
@@ -1082,7 +1284,8 @@ std::optional<EntityId> Simulation::requestSupervisor(std::string_view id,
         candidate.agencyId == base.agencyId && candidate.distressId.empty() && candidate.pursuitIncident.empty() &&
         candidate.canSupervise() && candidate.rank > base.rank &&
         candidate.activity != DutyActivity::NeglectingDuty &&
-        candidate.state == UnitState::Available && !cameraNeeded(candidate)) {
+        candidate.state == UnitState::Available && !attendingCourt(candidate.id) &&
+        !cameraNeeded(candidate)) {
       std::optional<double> cost = routeCost_ ? routeCost_(candidate, destination, now)
                                              : distance(candidate.position, base.position);
       if (!cost || !std::isfinite(*cost) || *cost < 0)
@@ -1097,6 +1300,7 @@ std::optional<EntityId> Simulation::requestSupervisor(std::string_view id,
   if (!best)
     return std::nullopt;
   best->state = UnitState::Assigned;
+  pauseBeat(*best);
   best->activity = DutyActivity::Patrol;
   best->resumePatrolAt = 0;
   it->second.supervisorId = best->id;
@@ -1135,20 +1339,53 @@ bool Simulation::arriveTrafficSupervisor(const EntityId &driver,
   return true;
 }
 bool Simulation::beginCustody(CustodyRecord x) {
+  const auto officer = o_.find(x.officerId);
+  const auto call = i_.find(x.incidentId);
+  if (officer == o_.end() || call == i_.end() ||
+      x.updatedAt < call->second.reportedAt ||
+      call->second.state == IncidentState::Resolved ||
+      x.state != CustodyState::Contact)
+    return false;
+  const auto &unit = officer->second;
+  const auto &agency = a_.at(unit.agencyId);
+  if (agency.service != Service::Police || agency.policy.requireReviewedCustody ||
+      unit.state == UnitState::OnBreak || unit.state == UnitState::Preparing || unit.pedestrian ||
+      attendingCourt(unit.id) ||
+      unit.state == UnitState::OffDuty || unit.state == UnitState::OutOfService ||
+      !unit.distressId.empty() ||
+      (!unit.pursuitIncident.empty() && unit.pursuitIncident != x.incidentId) ||
+      (unit.response && (unit.response->incidentId != x.incidentId ||
+                         unit.response->updatedAt > x.updatedAt ||
+                         unit.response->phase != ResponsePhase::OnScene)))
+    return false;
+  return importCustody(std::move(x));
+}
+bool Simulation::importCustody(CustodyRecord x) {
+  if (x.procedure || x.state < CustodyState::Contact || x.state > CustodyState::Released)
+    return false;
   if (x.civilianId.empty() || o_.contains(x.civilianId) ||
       !x.warrantId.empty() || !x.reviewCaseId.empty() || !x.trafficArrestId.empty() ||
       !o_.contains(x.officerId) || o_.at(x.officerId).restricted() || !i_.contains(x.incidentId))
     return false;
   if (auto it = c_.find(x.civilianId); it != c_.end()) {
     const auto &prior = it->second;
-    if (prior.state != CustodyState::Released || prior.trafficArrestId.empty() ||
+    if (prior.procedure && !prior.procedure->reviewer.empty() && prior.procedure->disposition.empty())
+      return false;
+    if (prior.state != CustodyState::Released || !prior.warrantId.empty() ||
+        !prior.reviewCaseId.empty() ||
         prior.updatedAt > x.updatedAt || prior.incidentId == x.incidentId)
       return false;
+    for (const auto &episode : releasedEpisodes_)
+      if (episode.civilianId == x.civilianId && episode.incidentId == x.incidentId)
+        return false;
     for (const auto &[_, entry] : trafficCases_)
       if (entry.driverId == x.civilianId && entry.archivedCustody &&
           entry.custodyIncident == x.incidentId)
         return false;
-    trafficCases_.at(prior.trafficArrestId).archivedCustody = prior;
+    if (prior.trafficArrestId.empty())
+      releasedEpisodes_.push_back(prior);
+    else
+      trafficCases_.at(prior.trafficArrestId).archivedCustody = prior;
   }
   if (x.state!=CustodyState::Released && x.state!=CustodyState::Booked)
     ensureCamera(o_.at(x.officerId),x.updatedAt);
@@ -1175,8 +1412,15 @@ bool Simulation::transitionCustody(std::string_view id, CustodyState n,
   if (!ok || (n == CustodyState::Transporting &&
               !o_.at(it->second.officerId).canTransport))
     return false;
+  if (auto &p=it->second.procedure) {
+    if (n==CustodyState::Surrendered && (p->understanding!=Understanding::Understood || !p->offer.empty()))return false;
+    if (n==CustodyState::Detained && !p->verified)return false;
+    if (n==CustodyState::Transporting && p->legs.empty())return false;
+    if (n==CustodyState::Booked && p->facility.empty())return false;
+  }
   it->second.state = n;
   it->second.updatedAt = t;
+  if(n==CustodyState::Released)reconcileRelease(it->second,t);
   auto &custodian=o_.at(it->second.officerId);
   if(n==CustodyState::Released || n==CustodyState::Booked)
     releaseCamera(custodian,t);
@@ -1190,6 +1434,20 @@ bool Simulation::transitionCustody(std::string_view id, CustodyState n,
   return true;
 }
 void Simulation::tick(Tick t) {
+  updateAppearances(t);
+  monitorCustody(t);
+  updateFollowUp(t);
+  expireContacts(t);
+  for (auto &[_, unit] : o_)
+    if (unit.state == UnitState::OnBreak && t >= unit.patrol->breakUntil)
+      resumeBreak(unit, t);
+  for (auto &[id, encounter] : h_) {
+    if (!encounter.immediateDanger || encounter.state == ApprehensionState::Resolved ||
+        t < encounter.updatedAt) continue;
+    const auto lifetime = a_.at(o_.at(encounter.officerId).agencyId).policy.threatLifetime;
+    if (lifetime && t - encounter.updatedAt >= lifetime)
+      updateApprehension(id, ComplianceSignal::None, false, t);
+  }
   expireCameras(t);
   expireFollows(t);
   for (auto &[id, unit] : o_) {

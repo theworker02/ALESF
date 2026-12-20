@@ -1,5 +1,7 @@
 # Routine traffic stops · Domain 2
 
+The original 25 states now have an additional [court summons branch](TRAFFIC_COURT.md). At DECIDE use Summon with mandatory TicketTerms, then Explained to return the driver's documents.
+
 The opt-in sequence uses the existing StopDirector and Simulation, including traffic violation assessment, officer availability, camera lifecycle, document status and persistent citations. Existing callers of startTrafficStop retain immediate dialogue. Rebuild consumers for the new public layouts.
 
 ## Authority and evidence
